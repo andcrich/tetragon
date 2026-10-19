@@ -52,7 +52,8 @@ PROGS = sigkill-tester \
 	pclntab-stripped \
 	null-mount \
 	resolve-nested-anon-struct \
-	cel-regs-override
+	cel-regs-override \
+	java-tool-options
 
 LIBS =	libuprobe.so \
 	libuprobe-static-chain.so \
