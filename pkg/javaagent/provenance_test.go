@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Authors of Tetragon
+
+package javaagent
+
+import "testing"
+
+func completeImageEvidence() ClassEvidence {
+	return ClassEvidence{
+		Identity:            DefinitionIdentity{PID: 12, StartTicks: 34, LoaderID: 0, Generation: 56},
+		LoadKind:            ClassLoadInitial,
+		Origin:              OriginReadOnlyImageData,
+		BackingDataVerified: true,
+		SourceBytesBound:    true,
+		FinalBytesBound:     true,
+		DefinitionPublished: true,
+	}
+}
+
+func TestClassTrustNeedsEveryPositiveLink(t *testing.T) {
+	complete := completeImageEvidence()
+	if got := ClassifyClass(complete); got.Trust != TrustHigher {
+		t.Fatalf("complete evidence: %+v", got)
+	}
+	for name, change := range map[string]func(*ClassEvidence){
+		"process identity":      func(e *ClassEvidence) { e.Identity.StartTicks = 0 },
+		"definition generation": func(e *ClassEvidence) { e.Identity.Generation = 0 },
+		"backing data":          func(e *ClassEvidence) { e.BackingDataVerified = false },
+		"source bytes":          func(e *ClassEvidence) { e.SourceBytesBound = false },
+		"final bytes":           func(e *ClassEvidence) { e.FinalBytesBound = false },
+		"publication":           func(e *ClassEvidence) { e.DefinitionPublished = false },
+		"lost evidence":         func(e *ClassEvidence) { e.EvidenceLost = true },
+	} {
+		e := complete
+		change(&e)
+		if got := ClassifyClass(e); got.Trust == TrustHigher {
+			t.Errorf("%s promoted incomplete evidence: %+v", name, got)
+		}
+	}
+}
+
+func TestClassTrustRejectsUnprovenExistingAndTransform(t *testing.T) {
+	e := completeImageEvidence()
+	e.LoadKind = ClassLoadExisting
+	if got := ClassifyClass(e); got.Trust == TrustHigher {
+		t.Fatalf("existing class promoted without history: %+v", got)
+	}
+	e.HistoricalDefinitionProven = true
+	if got := ClassifyClass(e); got.Trust != TrustHigher {
+		t.Fatalf("verified history rejected: %+v", got)
+	}
+	e.LoadKind = ClassLoadInitial
+	e.AgentTransformed = true
+	e.AgentTransformVerified = false
+	if got := ClassifyClass(e); got.Trust != TrustLower {
+		t.Fatalf("unverified transform not downgraded: %+v", got)
+	}
+	e.AgentTransformVerified = true
+	if got := ClassifyClass(e); got.Trust != TrustHigher {
+		t.Fatalf("verified transform rejected: %+v", got)
+	}
+}
+
+func TestOtherClassOriginsNeverPromote(t *testing.T) {
+	for _, origin := range []ClassOrigin{
+		OriginUnresolved, OriginMemory, OriginWritableData, OriginUnsupportedMount,
+	} {
+		e := completeImageEvidence()
+		e.Origin = origin
+		if got := ClassifyClass(e); got.Trust == TrustHigher {
+			t.Errorf("origin %d promoted: %+v", origin, got)
+		}
+	}
+}
