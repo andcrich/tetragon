@@ -107,8 +107,11 @@ type Hook struct {
 
 // EncodeHook matches TG_MSG_HOOK_ADD in jvmti/proto.h.
 func EncodeHook(h Hook) ([]byte, error) {
-	if h.Kind != HookClass && h.Kind != HookPrefix {
+	if h.Kind != HookClass && h.Kind != HookPrefix && h.Kind != HookScopeAll {
 		return nil, fmt.Errorf("invalid Java hook kind %d", h.Kind)
+	}
+	if h.Kind == HookScopeAll && (h.Class != "" || len(h.Methods) != 0) {
+		return nil, fmt.Errorf("Java all-method scope cannot select a name")
 	}
 	if len(h.Methods) > 0xffff {
 		return nil, fmt.Errorf("too many Java hook methods: %d", len(h.Methods))
@@ -148,7 +151,7 @@ func DecodeHook(data []byte) (Hook, error) {
 		HookID:   binary.LittleEndian.Uint32(data[4:8]),
 		Kind:     data[8],
 	}
-	if h.Kind != HookClass && h.Kind != HookPrefix {
+	if h.Kind != HookClass && h.Kind != HookPrefix && h.Kind != HookScopeAll {
 		return Hook{}, fmt.Errorf("invalid Java hook kind %d", h.Kind)
 	}
 	n := int(binary.LittleEndian.Uint16(data[10:12]))
@@ -174,13 +177,17 @@ func DecodeHook(data []byte) (Hook, error) {
 	if off != len(data) {
 		return Hook{}, fmt.Errorf("trailing bytes in Java hook: %d", len(data)-off)
 	}
+	if h.Kind == HookScopeAll && (h.Class != "" || len(h.Methods) != 0) {
+		return Hook{}, fmt.Errorf("Java all-method scope cannot select a name")
+	}
 	return h, nil
 }
 
 // Hook kinds.
 const (
-	HookClass  = 1
-	HookPrefix = 2
+	HookClass    = 1
+	HookPrefix   = 2
+	HookScopeAll = 3
 )
 
 // Data ring layout.

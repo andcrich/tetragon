@@ -25,6 +25,7 @@ import (
 	"github.com/cilium/tetragon/pkg/option"
 	"github.com/cilium/tetragon/pkg/policyfilter"
 	"github.com/cilium/tetragon/pkg/sensors"
+	"github.com/cilium/tetragon/pkg/sensors/program"
 	"github.com/cilium/tetragon/pkg/tracingpolicy"
 )
 
@@ -213,6 +214,9 @@ func (policyHandler) PolicyHandler(
 		)
 	}
 	if spec.Trust != nil {
+		if err := validateTrustRestrictions(spec.Trust.LowerTrust); err != nil {
+			return nil, err
+		}
 		return nil, errors.New("Java lower-trust backend is not integrated")
 	}
 	executables := make(map[string]struct{})
@@ -294,10 +298,21 @@ func (policyHandler) PolicyHandler(
 	agentPolicy.ArgsContains = append(agentPolicy.ArgsContains, args...)
 	// The agent is supplied by NRI before Java starts. Java policies never
 	// activate the legacy _start detour or resolve the JDK with ldd.
+	var progs []*program.Program
+	var maps []*program.Map
+	if agentEnabled {
+		var err error
+		progs, maps, err = javaMarkerPrograms(policy)
+		if err != nil {
+			return nil, err
+		}
+	}
 	bpfSensor := &sensors.Sensor{
 		Name:      sensorName + ":" + policy.TpName(),
 		Policy:    policy.TpName(),
 		Namespace: policy.TpNamespace(),
+		Progs:     progs,
+		Maps:      maps,
 	}
 	return &javaSensor{
 		Sensor:       bpfSensor,

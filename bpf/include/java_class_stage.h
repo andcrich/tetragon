@@ -6,6 +6,7 @@
 
 #define JAVA_CLASS_STAGE_CALLBACK 1
 #define JAVA_CLASS_STAGE_SUBMITTED 2
+#define JAVA_CLASS_STAGE_PUBLISHED 3
 #define JAVA_CLASS_STAGE_MAX_BYTES (128 * 1024)
 
 /* One defining thread in one process execution. A generation or a class name
@@ -27,6 +28,45 @@ struct java_class_stage_record {
 	__u16 load_kind;
 	__u8 stage;
 	__u8 invalid;
+	/* Exact callback/submission bytes only; other agents or the JVM can still
+	 * change the final parser bytes. A zero also covers comparison failure.
+	 */
+	__u8 callback_submitted_equal;
+	__u8 reserved[3];
 };
+
+/* The class and method marker objects use one policy-scoped map instance. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, struct java_class_stage_key);
+	__type(value, struct java_class_stage_record);
+} jclass_stage SEC(".maps");
+
+/* The method marker does not carry the original defining TID. This index is
+ * populated only by the callback on that thread and checked again at class
+ * publication. A missing or colliding entry cannot identify a trusted class.
+ */
+struct java_class_identity_key {
+	__u32 tgid;
+	__u32 reserved;
+	__u64 exec_ktime;
+	__u64 loader_id;
+	__u64 generation;
+};
+
+struct java_class_identity_record {
+	__u32 defining_tid;
+	__u8 published;
+	__u8 invalid;
+	__u16 reserved;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, struct java_class_identity_key);
+	__type(value, struct java_class_identity_record);
+} jclass_identity SEC(".maps");
 
 #endif

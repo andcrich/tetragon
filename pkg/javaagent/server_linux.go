@@ -24,6 +24,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/tetragon/pkg/bpf"
+	"github.com/cilium/tetragon/pkg/logger"
 	"github.com/cilium/tetragon/pkg/sensors/exec/execvemap"
 	"golang.org/x/sys/unix"
 )
@@ -407,7 +408,10 @@ func (s *Server) handle(conn *net.UnixConn) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_ = c.drain(ctx)
+	if err := c.drain(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		logger.GetLogger().Error("Java agent session drain failed",
+			"pid", c.pid, "error", err)
+	}
 }
 
 // skipUnmatchedStartup serializes the no-policy decision with SetPolicy.

@@ -40,6 +40,7 @@ typedef struct scope_frame {
 	jmethodID method;
 	jint frame_count;
 	uint16_t nr_keys;
+	uint64_t loader_id, generation;
 	uint64_t keys[MAX_SCOPE_KEYS];
 } scope_frame;
 
@@ -65,6 +66,7 @@ typedef struct method_match {
 	uint16_t load_kind;
 	char *class_name, *name, *descriptor;
 	int defined;
+	int scope_only;
 	struct method_match *next;
 } method_match;
 
@@ -90,6 +92,7 @@ static pending_class *g_pending_classes;
 static size_t g_pending_class_count;
 static pthread_mutex_t g_pending_class_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_next_key = 1;
+static size_t g_method_count;
 static uint64_t g_next_loader_id = 1;
 static uint64_t g_next_generation = 1;
 static _Thread_local scope_frame g_scope_frames[MAX_SCOPE_FRAMES];
@@ -97,14 +100,16 @@ static _Thread_local uint32_t g_scope_depth;
 static int g_startup_initializing;
 
 /* The kernel probe observes this call synchronously on the current JVM task.
- * The marker alone is never proof of a class's source or trust level.
+ * Loader and generation identify the method's class callback without waiting
+ * for ring consumption. This marker alone never proves source or trust.
  */
 __attribute__((noinline, used, visibility("default")))
 void tg_java_scope_transition(uint32_t operation, uint64_t key,
-			      uint32_t depth, uint32_t flags)
+			      uint32_t depth, uint32_t flags,
+			      uint64_t loader_id, uint64_t generation)
 {
 	__asm__ __volatile__("" : : "r"(operation), "r"(key), "r"(depth),
-			     "r"(flags) : "memory");
+			     "r"(flags), "r"(loader_id), "r"(generation) : "memory");
 }
 
 /* A future kernel source join can observe both callback and submitted bytes
@@ -122,6 +127,18 @@ void tg_java_class_bytes_transition(uint32_t stage, uint64_t loader_id,
 	__asm__ __volatile__("" : : "r"(stage), "r"(loader_id),
 			     "r"(generation), "r"(load_kind), "r"(bytes),
 			     "r"(len) : "memory");
+}
+
+/* ClassPrepare is a separate witness. Its uprobe may mark a matching
+ * callback/submission record, but source and parser proofs remain required.
+ */
+__attribute__((noinline, used, visibility("default")))
+void tg_java_class_publication_transition(uint64_t loader_id,
+					  uint64_t generation,
+					  uint32_t defining_tid)
+{
+	__asm__ __volatile__("" : : "r"(loader_id), "r"(generation),
+			     "r"(defining_tid) : "memory");
 }
 
 static uint64_t rd64(const unsigned char *p);
@@ -392,6 +409,8 @@ static int method_allowed(hook *h, const char *name, const char *desc)
 
 static int class_allowed(hook *h, const char *name)
 {
+	if (h->kind == TG_HOOK_SCOPE_ALL)
+		return 1;
 	if (h->kind == TG_HOOK_CLASS)
 		return eq(h->class_name, name);
 	size_t n = strlen(h->class_name);
@@ -417,13 +436,15 @@ static method_match *add_method(const char *class_name, const char *name,
 				const char *desc, uint64_t loader_id,
 				uint64_t generation, uint16_t load_kind,
 				uint32_t policy_id,
-				uint32_t hook_id)
+				uint32_t hook_id, int scope_only)
 {
 	method_match *found =
 	    find_method(class_name, name, desc, loader_id, generation,
 			policy_id, hook_id);
 	if (found)
 		return found;
+	if (g_method_count >= MAX_METHODS || g_next_key == 0)
+		return NULL;
 	method_match *m = calloc(1, sizeof(*m));
 	if (!m)
 		return NULL;
@@ -433,6 +454,7 @@ static method_match *add_method(const char *class_name, const char *name,
 	m->load_kind = load_kind;
 	m->policy_id = policy_id;
 	m->hook_id = hook_id;
+	m->scope_only = scope_only;
 	m->class_name = strdup(class_name);
 	m->name = strdup(name);
 	m->descriptor = strdup(desc);
@@ -445,6 +467,7 @@ static method_match *add_method(const char *class_name, const char *name,
 	}
 	m->next = g_methods;
 	g_methods = m;
+	g_method_count++;
 	return m;
 }
 
@@ -489,10 +512,14 @@ static hook *parse_hook(const unsigned char *p, size_t len)
 	h->kind = p[8];
 	h->nr_methods = rd16(p + 10);
 	size_t off = 12;
-	if (h->kind != TG_HOOK_CLASS && h->kind != TG_HOOK_PREFIX)
+	if (h->kind != TG_HOOK_CLASS && h->kind != TG_HOOK_PREFIX &&
+	    h->kind != TG_HOOK_SCOPE_ALL)
 		goto fail;
 	h->class_name = get_string(p, len, &off);
 	if (!h->class_name)
+		goto fail;
+	if (h->kind == TG_HOOK_SCOPE_ALL &&
+	    (h->class_name[0] || h->nr_methods))
 		goto fail;
 	if (h->nr_methods) {
 		h->methods = calloc(h->nr_methods, sizeof(*h->methods));
@@ -1262,7 +1289,8 @@ static int transform_class(const char *class_name, uint64_t loader_id,
 					method_match *m = add_method(
 					    class_name, mn, md, loader_id,
 					    generation, load_kind, h->policy_id,
-					    h->hook_id);
+					    h->hook_id,
+					    h->kind == TG_HOOK_SCOPE_ALL);
 					if (!m) {
 						free(mn);
 						free(md);
@@ -1403,7 +1431,8 @@ static int transform_class(const char *class_name, uint64_t loader_id,
 	for (uint16_t i = 0; i < method_count; i++)
 		for (call_plan *c = plans[i].calls; c; c = c->next)
 			if (!c->match->defined)
-				c->match->defined = emit_def(c->match) == 0;
+				c->match->defined = c->match->scope_only ||
+						    emit_def(c->match) == 0;
 	for (uint16_t i = 0; i < method_count; i++) {
 		call_plan *c = plans[i].calls;
 		while (c) {
@@ -1423,6 +1452,7 @@ plan_bad:
 	while (g_methods != old_head) {
 		method_match *m = g_methods;
 		g_methods = m->next;
+		g_method_count--;
 		free(m->class_name);
 		free(m->name);
 		free(m->descriptor);
@@ -1453,7 +1483,8 @@ static void JNICALL scope_frame_pop(jvmtiEnv *jvmti, JNIEnv *jni,
 	(void)thread;
 	if (!g_scope_depth ||
 	    g_scope_frames[g_scope_depth - 1].method != method) {
-		tg_java_scope_transition(TG_SCOPE_ERROR, 0, g_scope_depth, 0);
+		tg_java_scope_transition(TG_SCOPE_ERROR, 0, g_scope_depth, 0,
+					 0, 0);
 		g_scope_depth = 0;
 		return;
 	}
@@ -1461,10 +1492,12 @@ static void JNICALL scope_frame_pop(jvmtiEnv *jvmti, JNIEnv *jni,
 	for (uint16_t i = frame->nr_keys; i > 0; i--)
 		tg_java_scope_transition(TG_SCOPE_EXIT, frame->keys[i - 1],
 					 g_scope_depth,
-					 by_exception != JNI_FALSE);
+					 by_exception != JNI_FALSE,
+					 frame->loader_id, frame->generation);
 }
 
-static void scope_enter(uint64_t key)
+static void scope_enter(uint64_t key, uint64_t loader_id,
+			uint64_t generation)
 {
 	jmethodID method = NULL;
 	jlocation location = 0;
@@ -1474,7 +1507,9 @@ static void scope_enter(uint64_t key)
 	jvmtiError count = (*g_jvmti)->GetFrameCount(
 	    g_jvmti, NULL, &frame_count);
 	if (frame != JVMTI_ERROR_NONE || count != JVMTI_ERROR_NONE) {
-		tg_java_scope_transition(TG_SCOPE_ERROR, key, g_scope_depth, 0);
+		tg_java_scope_transition(TG_SCOPE_ERROR, key, g_scope_depth, 0,
+					 loader_id, generation);
+		g_scope_depth = 0;
 		return;
 	}
 	scope_frame *top = g_scope_depth
@@ -1482,9 +1517,19 @@ static void scope_enter(uint64_t key)
 			       : NULL;
 	if (top && top->method == method &&
 	    top->frame_count == frame_count) {
+		if (top->loader_id != loader_id ||
+		    top->generation != generation) {
+			tg_java_scope_transition(TG_SCOPE_ERROR, key,
+						 g_scope_depth, 0,
+						 loader_id, generation);
+			g_scope_depth = 0;
+			return;
+		}
 		if (top->nr_keys >= MAX_SCOPE_KEYS) {
 			tg_java_scope_transition(TG_SCOPE_ERROR, key,
-						 g_scope_depth, 0);
+						 g_scope_depth, 0,
+						 loader_id, generation);
+			g_scope_depth = 0;
 			return;
 		}
 		top->keys[top->nr_keys++] = key;
@@ -1494,28 +1539,36 @@ static void scope_enter(uint64_t key)
 		 */
 		if (top && top->frame_count >= frame_count) {
 			tg_java_scope_transition(TG_SCOPE_ERROR, 0,
-						 g_scope_depth, 0);
+						 g_scope_depth, 0,
+						 0, 0);
 			g_scope_depth = 0;
 			return;
 		}
 		if (g_scope_depth >= MAX_SCOPE_FRAMES) {
 			tg_java_scope_transition(TG_SCOPE_ERROR, key,
-						 g_scope_depth, 0);
+						 g_scope_depth, 0,
+						 loader_id, generation);
+			g_scope_depth = 0;
 			return;
 		}
 		if ((*g_jvmti)->NotifyFramePop(g_jvmti, NULL, 1) !=
 		    JVMTI_ERROR_NONE) {
 			tg_java_scope_transition(TG_SCOPE_ERROR, key,
-						 g_scope_depth, 0);
+						 g_scope_depth, 0,
+						 loader_id, generation);
+			g_scope_depth = 0;
 			return;
 		}
 		top = &g_scope_frames[g_scope_depth++];
 		*top = (scope_frame){.method = method,
 				     .frame_count = frame_count,
 				     .nr_keys = 1,
+				     .loader_id = loader_id,
+				     .generation = generation,
 				     .keys = {key}};
 	}
-	tg_java_scope_transition(TG_SCOPE_ENTER, key, g_scope_depth, 0);
+	tg_java_scope_transition(TG_SCOPE_ENTER, key, g_scope_depth, 0,
+				 loader_id, generation);
 }
 
 static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
@@ -1528,27 +1581,35 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 	    (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 	uint32_t tid = (uint32_t)syscall(SYS_gettid);
 	int known = 0;
+	uint64_t loader_id = 0, generation = 0;
 	pthread_mutex_lock(&g_lock);
 	for (method_match *m = g_methods; m; m = m->next)
 		if (m->key == (uint64_t)key) {
 			if (!m->defined)
-				m->defined = emit_def(m) == 0;
+				m->defined = m->scope_only || emit_def(m) == 0;
 			if (m->defined) {
 				known = 1;
-				unsigned char p[24] = {0};
-				wr64(p, m->key);
-				wr64(p + 8, ktime);
-				wr32(p + 16, tid);
-				ring_write(TG_REC_METHOD_ENTRY, p, sizeof(p));
+				loader_id = m->loader_id;
+				generation = m->generation;
+				if (!m->scope_only) {
+					unsigned char p[24] = {0};
+					wr64(p, m->key);
+					wr64(p + 8, ktime);
+					wr32(p + 16, tid);
+					ring_write(TG_REC_METHOD_ENTRY, p,
+						   sizeof(p));
+				}
 			}
 			break;
 		}
 	pthread_mutex_unlock(&g_lock);
 	if (known)
-		scope_enter((uint64_t)key);
-	else
+		scope_enter((uint64_t)key, loader_id, generation);
+	else {
 		tg_java_scope_transition(TG_SCOPE_ERROR, (uint64_t)key,
-					 g_scope_depth, 0);
+					 g_scope_depth, 0, 0, 0);
+		g_scope_depth = 0;
+	}
 }
 
 static int excluded_class(const char *name)
@@ -1604,6 +1665,8 @@ static void JNICALL class_prepare(jvmtiEnv *jvmti, JNIEnv *jni,
 		wr64(record, loader_id);
 		wr64(record + 8, generation);
 		wr32(record + 16, defining_tid);
+		tg_java_class_publication_transition(loader_id, generation,
+						     defining_tid);
 		(void)ring_write(TG_REC_CLASS_PUBLISHED, record, sizeof(record));
 	}
 done:
@@ -1777,6 +1840,7 @@ static void cleanup_control_session(void)
 	while (g_methods) {
 		method_match *m = g_methods;
 		g_methods = m->next;
+		g_method_count--;
 		free(m->class_name);
 		free(m->name);
 		free(m->descriptor);
@@ -1904,6 +1968,7 @@ static int handle_command(unsigned char *buf, size_t len)
 		while (removed) {
 			method_match *old = removed;
 			removed = removed->next;
+			g_method_count--;
 			free(old->class_name);
 			free(old->name);
 			free(old->descriptor);

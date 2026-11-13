@@ -55,6 +55,7 @@ enum {
 enum {
 	TG_HOOK_CLASS = 1, /* exact class name (internal form a/b/C) */
 	TG_HOOK_PREFIX = 2, /* class name prefix (internal form a/b/) */
+	TG_HOOK_SCOPE_ALL = 3, /* internal all-class scope; no event selector */
 };
 
 struct tg_msg_hdr {
