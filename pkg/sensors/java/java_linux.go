@@ -173,7 +173,13 @@ func (policyHandler) PolicyHandler(
 	agentEnabled := len(spec.Hooks) != 0
 	agentPath := ""
 	if agentEnabled {
-		var err error
+		shared, err := samePIDNamespace("/proc", option.Config.ProcFS)
+		if err != nil {
+			return nil, fmt.Errorf("check Java host PID visibility: %w", err)
+		}
+		if !shared {
+			return nil, errors.New("Java JVMTI attach requires the host PID namespace")
+		}
 		agentPath, err = resolveNativeAgentPath(option.Config.JavaAgentPath)
 		if err != nil {
 			return nil, err
@@ -234,6 +240,20 @@ func (policyHandler) PolicyHandler(
 		active:       make(map[int]processIdentity),
 		lastAttempt:  make(map[int]time.Time),
 	}, nil
+}
+
+func samePIDNamespace(procRoot, hostProcRoot string) (bool, error) {
+	// hostProcRoot must be the configured host procfs mount. This checks
+	// whether Java Attach can address host PIDs; it is not class provenance.
+	local, err := os.Readlink(filepath.Join(procRoot, "self", "ns", "pid"))
+	if err != nil {
+		return false, err
+	}
+	host, err := os.Readlink(filepath.Join(hostProcRoot, "1", "ns", "pid"))
+	if err != nil {
+		return false, err
+	}
+	return local == host, nil
 }
 
 func policyID(policy tracingpolicy.TracingPolicy) uint32 {

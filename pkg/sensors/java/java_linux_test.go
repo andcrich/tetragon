@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	api "github.com/cilium/tetragon/pkg/k8s/apis/cilium.io/v1alpha1"
+	"github.com/cilium/tetragon/pkg/option"
 	"github.com/cilium/tetragon/pkg/policyfilter"
 	"github.com/cilium/tetragon/pkg/sensors"
 )
@@ -33,6 +34,25 @@ func TestPolicyHandlerRejectsPatches(t *testing.T) {
 	}
 	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
 	require.ErrorContains(t, err, "patches are not supported")
+}
+
+func TestJavaPolicyRejectsPrivatePIDNamespace(t *testing.T) {
+	hostProc := t.TempDir()
+	nsDir := filepath.Join(hostProc, "1", "ns")
+	require.NoError(t, os.MkdirAll(nsDir, 0700))
+	require.NoError(t, os.Symlink("pid:[0]", filepath.Join(nsDir, "pid")))
+	previous := option.Config.ProcFS
+	option.Config.ProcFS = hostProc
+	t.Cleanup(func() { option.Config.ProcFS = previous })
+
+	policy := &api.TracingPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "java-private-pid"},
+		Spec: api.TracingPolicySpec{Java: &api.JavaSpec{
+			Hooks: []api.JavaHook{{Class: "Example"}},
+		}},
+	}
+	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
+	require.ErrorContains(t, err, "requires the host PID namespace")
 }
 
 func TestContainsArgs(t *testing.T) {
