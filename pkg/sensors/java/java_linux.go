@@ -460,6 +460,22 @@ func (s *javaSensor) unload(removePolicy func(uint32) error) error {
 		s.mu.Unlock()
 
 		<-done
+		// Each policy contributes one reference for every JVM it enrolled.
+		// Release those references before removing the policy so a later policy
+		// cannot inherit a stale attachment record.
+		s.mu.Lock()
+		attachedMu.Lock()
+		for _, target := range s.active {
+			if refs := attachedVMs[target]; refs <= 1 {
+				delete(attachedVMs, target)
+			} else {
+				attachedVMs[target] = refs - 1
+			}
+		}
+		attachedMu.Unlock()
+		clear(s.active)
+		clear(s.lastAttempt)
+		s.mu.Unlock()
 		err = removePolicy(s.policy.ID)
 	} else if !s.Loaded {
 		return fmt.Errorf("Java sensor %q is not loaded", s.Name)

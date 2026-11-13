@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,6 +62,48 @@ func TestJavaSensorUnloadUnloadsEmbeddedSensor(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, base.Loaded, "embedded sensor Unload should clear Loaded")
+}
+
+func TestJavaSensorUnloadReleasesAttachmentReferences(t *testing.T) {
+	shared := processIdentity{pid: 100001001, startTicks: 17}
+	sole := processIdentity{pid: 100001002, startTicks: 18}
+	attachedMu.Lock()
+	attachedVMs[shared] = 2
+	attachedVMs[sole] = 1
+	attachedMu.Unlock()
+	defer func() {
+		attachedMu.Lock()
+		delete(attachedVMs, shared)
+		delete(attachedVMs, sole)
+		attachedMu.Unlock()
+	}()
+
+	base := &sensors.Sensor{
+		Name:            "java-test",
+		BpfDir:          t.TempDir(),
+		Loaded:          true,
+		NoHooksAttached: true,
+	}
+	sensor := &javaSensor{
+		Sensor:       base,
+		agentEnabled: true,
+		active:       map[int]processIdentity{shared.pid: shared, sole.pid: sole},
+		lastAttempt:  map[int]time.Time{shared.pid: time.Now()},
+		stop:         make(chan struct{}),
+		done:         make(chan struct{}),
+	}
+	close(sensor.done)
+
+	err := sensor.unload(func(uint32) error {
+		attachedMu.Lock()
+		defer attachedMu.Unlock()
+		require.Equal(t, 1, attachedVMs[shared])
+		require.NotContains(t, attachedVMs, sole)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Empty(t, sensor.active)
+	require.Empty(t, sensor.lastAttempt)
 }
 
 func TestStageAgentFileUsesNewInode(t *testing.T) {
