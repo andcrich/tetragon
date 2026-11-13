@@ -25,6 +25,21 @@
 #define MAX_HOOKS 1024
 #define MAX_METHODS 65536
 #define MAX_CLASS_NAME 4096
+#define MAX_SCOPE_FRAMES 64
+#define MAX_SCOPE_KEYS 16
+
+enum scope_transition {
+	TG_SCOPE_ENTER = 1,
+	TG_SCOPE_EXIT = 2,
+	TG_SCOPE_ERROR = 3,
+};
+
+typedef struct scope_frame {
+	jmethodID method;
+	jint frame_count;
+	uint16_t nr_keys;
+	uint64_t keys[MAX_SCOPE_KEYS];
+} scope_frame;
 
 typedef struct hook {
 	uint32_t policy_id, hook_id;
@@ -61,6 +76,19 @@ static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static hook *g_hooks;
 static method_match *g_methods;
 static uint64_t g_next_key = 1;
+static _Thread_local scope_frame g_scope_frames[MAX_SCOPE_FRAMES];
+static _Thread_local uint32_t g_scope_depth;
+
+/* The kernel probe observes this call synchronously on the current JVM task.
+ * The marker alone is never proof of a class's source or trust level.
+ */
+__attribute__((noinline, used, visibility("default")))
+void tg_java_scope_transition(uint32_t operation, uint64_t key,
+			      uint32_t depth, uint32_t flags)
+{
+	__asm__ __volatile__("" : : "r"(operation), "r"(key), "r"(depth),
+			     "r"(flags) : "memory");
+}
 
 static uint64_t rd64(const unsigned char *p);
 
@@ -1283,6 +1311,80 @@ bad:
 	return 0;
 }
 
+static void JNICALL scope_frame_pop(jvmtiEnv *jvmti, JNIEnv *jni,
+				   jthread thread, jmethodID method,
+				   jboolean by_exception)
+{
+	(void)jvmti;
+	(void)jni;
+	(void)thread;
+	if (!g_scope_depth ||
+	    g_scope_frames[g_scope_depth - 1].method != method) {
+		tg_java_scope_transition(TG_SCOPE_ERROR, 0, g_scope_depth, 0);
+		g_scope_depth = 0;
+		return;
+	}
+	scope_frame *frame = &g_scope_frames[--g_scope_depth];
+	for (uint16_t i = frame->nr_keys; i > 0; i--)
+		tg_java_scope_transition(TG_SCOPE_EXIT, frame->keys[i - 1],
+					 g_scope_depth,
+					 by_exception != JNI_FALSE);
+}
+
+static void scope_enter(uint64_t key)
+{
+	jmethodID method = NULL;
+	jlocation location = 0;
+	jint frame_count = 0;
+	jvmtiError frame = (*g_jvmti)->GetFrameLocation(
+	    g_jvmti, NULL, 1, &method, &location);
+	jvmtiError count = (*g_jvmti)->GetFrameCount(
+	    g_jvmti, NULL, &frame_count);
+	if (frame != JVMTI_ERROR_NONE || count != JVMTI_ERROR_NONE) {
+		tg_java_scope_transition(TG_SCOPE_ERROR, key, g_scope_depth, 0);
+		return;
+	}
+	scope_frame *top = g_scope_depth
+			       ? &g_scope_frames[g_scope_depth - 1]
+			       : NULL;
+	if (top && top->method == method &&
+	    top->frame_count == frame_count) {
+		if (top->nr_keys >= MAX_SCOPE_KEYS) {
+			tg_java_scope_transition(TG_SCOPE_ERROR, key,
+						 g_scope_depth, 0);
+			return;
+		}
+		top->keys[top->nr_keys++] = key;
+	} else {
+		/* A missing callback must never leave an older scope eligible
+		 * for a later method invocation on the same thread.
+		 */
+		if (top && top->frame_count >= frame_count) {
+			tg_java_scope_transition(TG_SCOPE_ERROR, 0,
+						 g_scope_depth, 0);
+			g_scope_depth = 0;
+			return;
+		}
+		if (g_scope_depth >= MAX_SCOPE_FRAMES) {
+			tg_java_scope_transition(TG_SCOPE_ERROR, key,
+						 g_scope_depth, 0);
+			return;
+		}
+		if ((*g_jvmti)->NotifyFramePop(g_jvmti, NULL, 1) !=
+		    JVMTI_ERROR_NONE) {
+			tg_java_scope_transition(TG_SCOPE_ERROR, key,
+						 g_scope_depth, 0);
+			return;
+		}
+		top = &g_scope_frames[g_scope_depth++];
+		*top = (scope_frame){.method = method,
+				     .frame_count = frame_count,
+				     .nr_keys = 1,
+				     .keys = {key}};
+	}
+	tg_java_scope_transition(TG_SCOPE_ENTER, key, g_scope_depth, 0);
+}
+
 static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 {
 	(void)jni;
@@ -1292,12 +1394,14 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 	uint64_t ktime =
 	    (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 	uint32_t tid = (uint32_t)syscall(SYS_gettid);
+	int known = 0;
 	pthread_mutex_lock(&g_lock);
 	for (method_match *m = g_methods; m; m = m->next)
 		if (m->key == (uint64_t)key) {
 			if (!m->defined)
 				m->defined = emit_def(m) == 0;
 			if (m->defined) {
+				known = 1;
 				unsigned char p[24] = {0};
 				wr64(p, m->key);
 				wr64(p + 8, ktime);
@@ -1307,6 +1411,11 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 			break;
 		}
 	pthread_mutex_unlock(&g_lock);
+	if (known)
+		scope_enter((uint64_t)key);
+	else
+		tg_java_scope_transition(TG_SCOPE_ERROR, (uint64_t)key,
+					 g_scope_depth, 0);
 }
 
 static int excluded_class(const char *name)
@@ -1699,6 +1808,7 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 	jvmtiCapabilities caps = {0};
 	caps.can_generate_all_class_hook_events = 1;
 	caps.can_retransform_classes = 1;
+	caps.can_generate_frame_pop_events = 1;
 	jvmtiError jerr = (*g_jvmti)->AddCapabilities(g_jvmti, &caps);
 	if (jerr != JVMTI_ERROR_NONE) {
 		fprintf(stderr, "tetragon-jvmti: AddCapabilities failed %d\n",
@@ -1714,6 +1824,7 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 	}
 	jvmtiEventCallbacks callbacks = {0};
 	callbacks.ClassFileLoadHook = class_file_load_hook;
+	callbacks.FramePop = scope_frame_pop;
 	jerr = (*g_jvmti)->SetEventCallbacks(g_jvmti, &callbacks,
 					     sizeof(callbacks));
 	if (jerr != JVMTI_ERROR_NONE) {
@@ -1726,6 +1837,14 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 	if (jerr != JVMTI_ERROR_NONE) {
 		fprintf(stderr,
 			"tetragon-jvmti: enable class load hook failed %d\n",
+			jerr);
+		return JNI_ERR;
+	}
+	jerr = (*g_jvmti)->SetEventNotificationMode(
+	    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_FRAME_POP, NULL);
+	if (jerr != JVMTI_ERROR_NONE) {
+		fprintf(stderr,
+			"tetragon-jvmti: enable frame pop hook failed %d\n",
 			jerr);
 		return JNI_ERR;
 	}
