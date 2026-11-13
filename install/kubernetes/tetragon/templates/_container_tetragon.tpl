@@ -28,6 +28,7 @@
 {{- end }}
 {{- end }}
 {{- if .Values.rthooks.javaAgent.namespaces }}
+    - "--java-agent-startup-enabled=true"
     - {{ printf "--java-agent-socket-path=%s/java.sock" (trimSuffix "/" .Values.rthooks.javaAgent.hostDir) | quote }}
 {{- end }}
   volumeMounts:

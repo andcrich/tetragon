@@ -52,6 +52,7 @@ import (
 	"github.com/cilium/tetragon/pkg/ratelimit"
 	"github.com/cilium/tetragon/pkg/sensors/base"
 	"github.com/cilium/tetragon/pkg/sensors/exec/procevents"
+	"github.com/cilium/tetragon/pkg/sensors/java"
 	"github.com/cilium/tetragon/pkg/server"
 	"github.com/cilium/tetragon/pkg/tracingpolicy"
 	"github.com/cilium/tetragon/pkg/unixlisten"
@@ -364,6 +365,11 @@ func tetragonExecuteCtx(ctx context.Context, cancel context.CancelFunc, ready fu
 	defer pidfile.Delete()
 
 	log.Info("Tetragon pid file creation succeeded", "pid", pid, "pidfile", defaults.DefaultPidFile)
+	if option.Config.JavaAgentStartupEnabled {
+		if err := java.PrepareAgentStartup(); err != nil {
+			return fmt.Errorf("prepare Java startup agent: %w", err)
+		}
+	}
 
 	if option.Config.ForceLargeProgs && option.Config.ForceSmallProgs {
 		logger.Fatal(log, "Can't specify --force-small-progs and --force-large-progs together")

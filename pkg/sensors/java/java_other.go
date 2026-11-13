@@ -6,10 +6,14 @@
 package java
 
 import (
+	"errors"
+
 	"github.com/cilium/tetragon/pkg/policyfilter"
 	"github.com/cilium/tetragon/pkg/sensors"
 	"github.com/cilium/tetragon/pkg/tracingpolicy"
 )
+
+func PrepareAgentStartup() error { return errors.New("Java startup agent requires Linux") }
 
 type policyHandler struct{}
 

@@ -109,6 +109,22 @@ func optionSocketPath() string {
 	return filepath.Join(startupAgentDir, "java.sock")
 }
 
+// PrepareAgentStartup makes NRI's mount and socket available before any Java
+// policy exists. An opted-in JVM with no matching policy can then receive a
+// clean skip response instead of failing container creation or Agent_OnLoad.
+func PrepareAgentStartup() error {
+	path, err := resolveNativeAgentPath(option.Config.JavaAgentPath)
+	if err != nil {
+		return err
+	}
+	if err := publishNativeAgent(path, filepath.Dir(optionSocketPath())); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return ensureServer().WaitReady(ctx)
+}
+
 func resolveNativeAgentPath(configuredPath string) (string, error) {
 	workingDir, _ := os.Getwd()
 	return resolveNativeAgentPathFrom(configuredPath, workingDir, installedNativeAgentPath)

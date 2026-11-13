@@ -57,8 +57,9 @@ type config struct {
 
 	GopsAddr string
 
-	JavaAgentPath       string
-	JavaAgentSocketPath string
+	JavaAgentPath           string
+	JavaAgentSocketPath     string
+	JavaAgentStartupEnabled bool
 
 	// On start used to store bpf prefix for --bpf-dir option,
 	// then it's updated to cary the whole path
