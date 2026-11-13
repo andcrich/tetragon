@@ -336,10 +336,10 @@ func (s *javaSensor) Load(bpfDir string) error {
 			return fmt.Errorf("load Java startup probes: %w", err)
 		}
 	}
-	s.mu.Lock()
-	s.Loaded = true
-	s.mu.Unlock()
 	if !s.agentEnabled {
+		s.mu.Lock()
+		s.Loaded = true
+		s.mu.Unlock()
 		return nil
 	}
 	server := ensureServer()
@@ -347,14 +347,28 @@ func (s *javaSensor) Load(bpfDir string) error {
 	readyErr := server.WaitReady(readyCtx)
 	cancelReady()
 	if readyErr != nil {
+		s.mu.Lock()
+		s.stop = nil
+		s.done = nil
+		s.mu.Unlock()
+		if s.Sensor.Loaded {
+			_ = s.Sensor.Unload(true)
+		}
 		return fmt.Errorf("Java agent control socket not ready: %w", readyErr)
 	}
 	if err := server.SetPolicy(s.policy); err != nil {
+		s.mu.Lock()
+		s.stop = nil
+		s.done = nil
+		s.mu.Unlock()
 		if s.Sensor.Loaded {
 			_ = s.Sensor.Unload(true)
 		}
 		return err
 	}
+	s.mu.Lock()
+	s.Loaded = true
+	s.mu.Unlock()
 	if err := s.scan(); err != nil {
 		logger.GetLogger().Warn("Java JVM scan failed", "policy", s.Policy, "error", err)
 	}
