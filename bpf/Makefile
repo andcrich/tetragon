@@ -93,6 +93,7 @@ PROCESS += bpf_generic_kprobe_v61.o bpf_generic_retkprobe_v61.o \
 	   bpf_generic_tracepoint_v61.o \
 	   bpf_generic_uprobe_v61.o bpf_generic_retuprobe_v61.o \
 	   bpf_java_start_v61.o \
+	   bpf_java_class_stage_v61.o \
 	   bpf_multi_uprobe_v61.o bpf_multi_retuprobe_v61.o \
 	   bpf_generic_rawtp_v61.o \
 	   bpf_generic_usdt_v61.o \
@@ -194,6 +195,8 @@ endif
 
 ifeq ($1,v61)
 $(DEPSDIR)bpf_java_start_v61.d: $(PROCESSDIR)bpf_java_start.c
+
+$(DEPSDIR)bpf_java_class_stage_v61.d: $(PROCESSDIR)bpf_java_class_stage.c
 endif
 
 # Object build rule for VARIANT objects
