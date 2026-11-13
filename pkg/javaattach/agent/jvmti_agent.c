@@ -1470,7 +1470,7 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 {
 	(void)jni;
 	(void)domain;
-	if (len <= 0 || (name && excluded_class(name)))
+	if (len <= 0)
 		return;
 	pthread_mutex_lock(&g_lock);
 	uint64_t loader_id = 0;
@@ -1503,10 +1503,11 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_CALLBACK, loader_id,
 				       generation, load_kind, bytes,
 				       (uint32_t)len);
-	/* Hidden or anonymous definitions have no selectable class name, but
-	 * still need an unproven byte transition for later source correlation.
+	/* Hidden definitions and classes excluded from method instrumentation
+	 * still need unproven byte transitions for source correlation. Excluding
+	 * Java library methods does not imply those classes are higher trust.
 	 */
-	if (!name) {
+	if (!name || excluded_class(name)) {
 		tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED,
 					       loader_id, generation, load_kind,
 					       bytes, (uint32_t)len);
