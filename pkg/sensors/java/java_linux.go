@@ -61,6 +61,7 @@ type javaSensor struct {
 var (
 	serverOnce  sync.Once
 	agentServer *javaagent.Server
+	publishMu   sync.Mutex
 	attachedMu  sync.Mutex
 	attachedVMs = make(map[processIdentity]int)
 )
@@ -156,12 +157,27 @@ func resolveNativeAgentPathFrom(configuredPath, workingDir, installedPath string
 }
 
 func publishNativeAgent(source, dir string) error {
+	publishMu.Lock()
+	defer publishMu.Unlock()
 	data, err := os.ReadFile(source)
 	if err != nil {
 		return fmt.Errorf("read JVMTI startup agent: %w", err)
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create JVMTI startup directory: %w", err)
+	}
+	destination := filepath.Join(dir, "tetragon-jvmti.so")
+	// Uprobes attach to an inode. Keep it stable when another Java policy
+	// publishes the same agent; an unconditional rename would silently leave
+	// already loaded provenance probes attached to the old inode.
+	if before, err := os.Lstat(destination); err == nil &&
+		before.Mode().IsRegular() && before.Mode().Perm() == 0555 {
+		current, readErr := os.ReadFile(destination)
+		after, statErr := os.Lstat(destination)
+		if readErr == nil && statErr == nil && os.SameFile(before, after) &&
+			bytes.Equal(current, data) {
+			return nil
+		}
 	}
 	f, err := os.CreateTemp(dir, ".tetragon-jvmti-*.so")
 	if err != nil {
@@ -177,7 +193,7 @@ func publishNativeAgent(source, dir string) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(dir, "tetragon-jvmti.so"))
+	return os.Rename(f.Name(), destination)
 }
 
 func (policyHandler) PolicyHandler(
@@ -195,6 +211,9 @@ func (policyHandler) PolicyHandler(
 		return nil, errors.New(
 			"Java class patches are not supported by the JVMTI method monitoring agent",
 		)
+	}
+	if spec.Trust != nil {
+		return nil, errors.New("Java lower-trust backend is not integrated")
 	}
 	executables := make(map[string]struct{})
 	if spec.Targets != nil {

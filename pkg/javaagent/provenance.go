@@ -6,11 +6,12 @@ package javaagent
 // DefinitionIdentity must refer to one JVM execution and one accepted class
 // generation. Names, loader pointers, and process IDs alone are not identities.
 type DefinitionIdentity struct {
-	PID        uint32
-	StartTicks uint64
-	ExecKtime  uint64 // Tetragon exec generation; start ticks survive exec
-	LoaderID   uint64 // zero is the bootstrap loader
-	Generation uint64
+	PID         uint32
+	StartTicks  uint64
+	ExecKtime   uint64 // Tetragon exec generation; start ticks survive exec
+	DefiningTID uint32 // thread that supplied the class callback bytes
+	LoaderID    uint64 // zero is the bootstrap loader
+	Generation  uint64
 }
 
 type ClassOrigin uint8
@@ -76,7 +77,8 @@ func ClassifyClass(e ClassEvidence) ClassClassification {
 		if e.LoadKind == ClassLoadExisting && !e.HistoricalDefinitionProven {
 			return ClassClassification{TrustUnknown, "preexisting class source unproven"}
 		}
-		if e.BackingDataVerified && e.SourceBytesBound && e.FinalBytesBound &&
+		if e.Identity.DefiningTID != 0 && e.BackingDataVerified &&
+			e.SourceBytesBound && e.FinalBytesBound &&
 			e.DefinitionPublished {
 			return ClassClassification{TrustHigher, "verified read-only image definition"}
 		}

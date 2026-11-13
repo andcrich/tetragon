@@ -7,7 +7,7 @@ import "testing"
 
 func completeImageEvidence() ClassEvidence {
 	return ClassEvidence{
-		Identity:            DefinitionIdentity{PID: 12, StartTicks: 34, ExecKtime: 45, LoaderID: 0, Generation: 56},
+		Identity:            DefinitionIdentity{PID: 12, StartTicks: 34, ExecKtime: 45, DefiningTID: 67, LoaderID: 0, Generation: 56},
 		LoadKind:            ClassLoadInitial,
 		Origin:              OriginReadOnlyImageData,
 		BackingDataVerified: true,
@@ -25,6 +25,7 @@ func TestClassTrustNeedsEveryPositiveLink(t *testing.T) {
 	for name, change := range map[string]func(*ClassEvidence){
 		"process identity":      func(e *ClassEvidence) { e.Identity.StartTicks = 0 },
 		"exec generation":       func(e *ClassEvidence) { e.Identity.ExecKtime = 0 },
+		"defining thread":       func(e *ClassEvidence) { e.Identity.DefiningTID = 0 },
 		"definition generation": func(e *ClassEvidence) { e.Identity.Generation = 0 },
 		"backing data":          func(e *ClassEvidence) { e.BackingDataVerified = false },
 		"source bytes":          func(e *ClassEvidence) { e.SourceBytesBound = false },

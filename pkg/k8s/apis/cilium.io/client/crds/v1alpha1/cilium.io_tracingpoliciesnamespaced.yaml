@@ -1685,9 +1685,53 @@ spec:
                 - message: The hostSelector should be either null or {}.
                   rule: '!has(self.matchLabels) && !has(self.matchExpressions)'
               java:
-                description: Java runtime method monitoring and class patching for
-                  HotSpot JVMs.
+                description: Java runtime method monitoring, class patching, and lower-trust restrictions for HotSpot JVMs. Lower-trust backend enforcement is not yet integrated.
                 properties:
+                  trust:
+                    description: Lower-trust operation restrictions, independent
+                      of class or method names. Backend enforcement is not yet integrated.
+                    properties:
+                      lowerTrust:
+                        properties:
+                          action:
+                            enum:
+                            - LogOnly
+                            - Deny
+                            - TerminateJVM
+                            type: string
+                          denyExec:
+                            type: boolean
+                          denyNetwork:
+                            type: boolean
+                          files:
+                            items:
+                              properties:
+                                access:
+                                  items:
+                                    enum:
+                                    - Read
+                                    - Write
+                                    type: string
+                                  maxItems: 2
+                                  minItems: 1
+                                  type: array
+                                match:
+                                  enum:
+                                  - Exact
+                                  - Tree
+                                  type: string
+                                path:
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - path
+                              - match
+                              - access
+                              type: object
+                            maxItems: 64
+                            type: array
+                        type: object
+                    type: object
                   hooks:
                     description: A list of hooks selecting Java methods to monitor.
                     items:
@@ -1781,8 +1825,8 @@ spec:
                     type: object
                 type: object
                 x-kubernetes-validations:
-                - message: java needs at least one hook, patch, or executable target
-                  rule: (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches)
+                - message: java needs trust configuration, a hook, patch, or executable target
+                  rule: has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches)
                     && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables)
                     && size(self.targets.executables) > 0)
               kprobes:

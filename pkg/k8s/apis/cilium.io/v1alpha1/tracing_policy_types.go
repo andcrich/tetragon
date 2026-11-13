@@ -168,8 +168,12 @@ type TracingPolicySpec struct {
 	States []State `json:"state,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="(has(self.hooks) && size(self.hooks) > 0) || (has(self.patches) && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables) && size(self.targets.executables) > 0)",message="java needs at least one hook, patch, or executable target"
+// +kubebuilder:validation:XValidation:rule="has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches) && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables) && size(self.targets.executables) > 0)",message="java needs trust configuration, a hook, patch, or executable target"
 type JavaSpec struct {
+	// Trust describes lower-trust operation restrictions. The backend is not
+	// yet integrated, so this field is schema-only and does not enforce policy.
+	// +kubebuilder:validation:Optional
+	Trust *JavaTrust `json:"trust,omitempty"`
 	// +kubebuilder:validation:Optional
 	// Targets selects the JVMs the policy applies to. If omitted, the policy
 	// applies to all HotSpot JVMs (within the policy pod/container selectors).
@@ -182,6 +186,47 @@ type JavaSpec struct {
 	// +kubebuilder:validation:MaxItems=32
 	// A list of class replacements applied to the target JVMs.
 	Patches []JavaPatch `json:"patches,omitempty"`
+}
+
+// JavaTrust configures restrictions for lower-trust Java code. It does not
+// select classes or methods by name.
+type JavaTrust struct {
+	// LowerTrust specifies operations restricted for lower-trust code.
+	// +kubebuilder:validation:Optional
+	LowerTrust JavaRestrictions `json:"lowerTrust,omitempty"`
+}
+
+// JavaRestrictions describes lower-trust operation restrictions.
+type JavaRestrictions struct {
+	// Action selects LogOnly, Deny, or TerminateJVM for restricted operations.
+	// Backend enforcement is not yet integrated.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=LogOnly;Deny;TerminateJVM
+	Action string `json:"action,omitempty"`
+	// Files selects restricted path and access combinations.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxItems=64
+	Files []JavaFileRule `json:"files,omitempty"`
+	// DenyNetwork selects network operations for restriction.
+	// +kubebuilder:validation:Optional
+	DenyNetwork bool `json:"denyNetwork,omitempty"`
+	// DenyExec selects process launches for restriction.
+	// +kubebuilder:validation:Optional
+	DenyExec bool `json:"denyExec,omitempty"`
+}
+
+type JavaFileRule struct {
+	// Path is the path selected for restriction.
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
+	// Match selects exact path or path tree.
+	// +kubebuilder:validation:Enum=Exact;Tree
+	Match string `json:"match"`
+	// Access lists restricted access types.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:items:Enum=Read;Write
+	Access []string `json:"access"`
 }
 
 type JavaTargets struct {

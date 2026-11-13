@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define TG_PROTO_VERSION 2
+#define TG_PROTO_VERSION 3
 
 /*
  * Control channel
@@ -84,7 +84,7 @@ struct tg_msg_hdr {
  */
 
 #define TG_RING_MAGIC 0x4a56544d /* "MTVJ" in little endian */
-#define TG_RING_VERSION 2
+#define TG_RING_VERSION 3
 #define TG_RING_HDR_SIZE 4096
 
 struct tg_ring_hdr {
@@ -137,6 +137,12 @@ enum {
 	 * definitions). This is an identity witness, not source or publication.
 	 */
 	TG_REC_CLASS_DEF = 4,
+	/* u64 loader_id, u64 generation, u32 defining_tid, u32 reserved.
+	 * ClassPrepare confirms a named initial definition reached the JVM;
+	 * defining_tid binds the earlier callback to its kernel source record.
+	 * This still does not prove the source or final bytes.
+	 */
+	TG_REC_CLASS_PUBLISHED = 5,
 };
 
 struct tg_rec_method_def {

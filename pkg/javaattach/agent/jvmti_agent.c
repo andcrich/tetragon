@@ -26,6 +26,7 @@
 #define MAX_HOOKS 1024
 #define MAX_METHODS 65536
 #define MAX_CLASS_NAME 4096
+#define MAX_PENDING_CLASSES 65536
 #define MAX_SCOPE_FRAMES 64
 #define MAX_SCOPE_KEYS 16
 
@@ -67,6 +68,13 @@ typedef struct method_match {
 	struct method_match *next;
 } method_match;
 
+typedef struct pending_class {
+	uint64_t loader_id, generation;
+	uint32_t defining_tid;
+	char *name;
+	struct pending_class *next;
+} pending_class;
+
 static JavaVM *g_vm;
 static jvmtiEnv *g_jvmti;
 static int g_sock = -1;
@@ -78,6 +86,9 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static hook *g_hooks;
 static method_match *g_methods;
+static pending_class *g_pending_classes;
+static size_t g_pending_class_count;
+static pthread_mutex_t g_pending_class_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_next_key = 1;
 static uint64_t g_next_loader_id = 1;
 static uint64_t g_next_generation = 1;
@@ -295,6 +306,71 @@ static void emit_class_def(uint64_t loader_id, uint64_t generation,
 	if (cl)
 		memcpy(p + 24, name, cl);
 	(void)ring_write(TG_REC_CLASS_DEF, p, (uint32_t)(24 + cl));
+}
+
+/* A failed or concurrent definition can leave the same loader/name pending.
+ * ClassPrepare is accepted only when exactly one initial callback matches.
+ * Ambiguous candidates are all discarded, never promoted by name alone.
+ */
+static void remember_pending_class(uint64_t loader_id, uint64_t generation,
+				   const char *name)
+{
+	if (!name || strlen(name) > MAX_CLASS_NAME)
+		return;
+	long tid = syscall(SYS_gettid);
+	if (tid <= 0 || (unsigned long)tid > UINT32_MAX)
+		return;
+	pending_class *entry = calloc(1, sizeof(*entry));
+	if (entry)
+		entry->name = strdup(name);
+	if (!entry || !entry->name) {
+		free(entry);
+		atomic_fetch_add(&g_ring->dropped_defs, 1);
+		return;
+	}
+	entry->loader_id = loader_id;
+	entry->generation = generation;
+	entry->defining_tid = (uint32_t)tid;
+	pthread_mutex_lock(&g_pending_class_lock);
+	if (g_pending_class_count == MAX_PENDING_CLASSES) {
+		pthread_mutex_unlock(&g_pending_class_lock);
+		free(entry->name);
+		free(entry);
+		atomic_fetch_add(&g_ring->dropped_defs, 1);
+		return;
+	}
+	entry->next = g_pending_classes;
+	g_pending_classes = entry;
+	g_pending_class_count++;
+	pthread_mutex_unlock(&g_pending_class_lock);
+}
+
+static uint64_t take_unique_pending_class(uint64_t loader_id, const char *name,
+					  uint32_t *defining_tid)
+{
+	uint64_t generation = 0;
+	unsigned int matches = 0;
+	*defining_tid = 0;
+	pthread_mutex_lock(&g_pending_class_lock);
+	pending_class **next = &g_pending_classes;
+	while (*next) {
+		pending_class *entry = *next;
+		if (entry->loader_id != loader_id || strcmp(entry->name, name)) {
+			next = &entry->next;
+			continue;
+		}
+		*next = entry->next;
+		generation = entry->generation;
+		*defining_tid = entry->defining_tid;
+		matches++;
+		g_pending_class_count--;
+		free(entry->name);
+		free(entry);
+	}
+	pthread_mutex_unlock(&g_pending_class_lock);
+	if (matches != 1)
+		*defining_tid = 0;
+	return matches == 1 ? generation : 0;
 }
 
 static int eq(const char *a, const char *b)
@@ -1482,6 +1558,58 @@ static int excluded_class(const char *name)
 	       strncmp(name, "io/tetragon/", 12) == 0;
 }
 
+static void JNICALL class_prepare(jvmtiEnv *jvmti, JNIEnv *jni,
+				   jthread thread, jclass klass)
+{
+	(void)thread;
+	if (!jni)
+		return;
+	char *signature = NULL;
+	jvmtiError err =
+	    (*jvmti)->GetClassSignature(jvmti, klass, &signature, NULL);
+	if (err != JVMTI_ERROR_NONE || !signature) {
+		if (signature)
+			(*jvmti)->Deallocate(jvmti, (unsigned char *)signature);
+		return;
+	}
+	size_t length = strlen(signature);
+	if (length < 3 || length > MAX_CLASS_NAME + 2 ||
+	    signature[0] != 'L' || signature[length - 1] != ';')
+		goto done;
+	signature[length - 1] = 0;
+	jobject loader = NULL;
+	if ((*jvmti)->GetClassLoader(jvmti, klass, &loader) !=
+	    JVMTI_ERROR_NONE)
+		goto done;
+	uint64_t loader_id = 0;
+	if (loader) {
+		jlong tag = 0;
+		jvmtiError err = (*jvmti)->GetTag(jvmti, loader, &tag);
+		(*jni)->DeleteLocalRef(jni, loader);
+		if (err != JVMTI_ERROR_NONE || tag <= 0)
+			goto done;
+		loader_id = (uint64_t)tag;
+	}
+	uint32_t defining_tid = 0;
+	uint64_t generation = take_unique_pending_class(loader_id, signature + 1,
+						     &defining_tid);
+	if (generation && generation <= INT64_MAX && defining_tid) {
+		jlong previous = 0;
+		if ((*jvmti)->GetTag(jvmti, klass, &previous) !=
+			JVMTI_ERROR_NONE || previous != 0 ||
+		    (*jvmti)->SetTag(jvmti, klass, (jlong)generation) !=
+			JVMTI_ERROR_NONE)
+			goto done;
+		unsigned char record[24] = {0};
+		wr64(record, loader_id);
+		wr64(record + 8, generation);
+		wr32(record + 16, defining_tid);
+		(void)ring_write(TG_REC_CLASS_PUBLISHED, record, sizeof(record));
+	}
+done:
+	(*jvmti)->Deallocate(jvmti, (unsigned char *)signature);
+}
+
 static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 					 jclass redefining, jobject loader,
 					 const char *name, jobject domain,
@@ -1522,6 +1650,8 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	uint16_t load_kind = redefining ? TG_CLASS_LOAD_EXISTING
 					: TG_CLASS_LOAD_INITIAL;
 	emit_class_def(loader_id, generation, load_kind, name, (uint32_t)len);
+	if (load_kind == TG_CLASS_LOAD_INITIAL)
+		remember_pending_class(loader_id, generation, name);
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_CALLBACK, loader_id,
 				       generation, load_kind, bytes,
 				       (uint32_t)len);
@@ -2007,6 +2137,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	}
 	jvmtiEventCallbacks callbacks = {0};
 	callbacks.ClassFileLoadHook = class_file_load_hook;
+	callbacks.ClassPrepare = class_prepare;
 	callbacks.FramePop = scope_frame_pop;
 	if (startup)
 		callbacks.VMInit = startup_vm_init;
@@ -2022,6 +2153,13 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	if (jerr != JVMTI_ERROR_NONE) {
 		fprintf(stderr,
 			"tetragon-jvmti: enable class load hook failed %d\n",
+			jerr);
+		return JNI_ERR;
+	}
+	jerr = (*g_jvmti)->SetEventNotificationMode(
+	    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, NULL);
+	if (jerr != JVMTI_ERROR_NONE) {
+		fprintf(stderr, "tetragon-jvmti: enable class prepare failed %d\n",
 			jerr);
 		return JNI_ERR;
 	}

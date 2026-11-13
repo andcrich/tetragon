@@ -14,7 +14,7 @@ import (
 // in sync). All integers are little-endian, strings are encoded as u16
 // length followed by the bytes.
 
-const ProtoVersion = 2
+const ProtoVersion = 3
 
 // Control channel messages.
 const (
@@ -186,7 +186,7 @@ const (
 // Data ring layout.
 const (
 	RingMagic   = 0x4a56544d
-	RingVersion = 2
+	RingVersion = 3
 	RingHdrSize = 4096
 
 	ringOffMagic           = 0
@@ -209,6 +209,7 @@ const (
 	RecMethodDef      = 2
 	RecMethodEntry    = 3
 	RecClassDef       = 4
+	RecClassPublished = 5
 	ClassLoadInitial  = 1
 	ClassLoadExisting = 2
 

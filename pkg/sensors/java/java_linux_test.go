@@ -36,6 +36,17 @@ func TestPolicyHandlerRejectsPatches(t *testing.T) {
 	require.ErrorContains(t, err, "patches are not supported")
 }
 
+func TestPolicyHandlerRejectsTrustUntilBackend(t *testing.T) {
+	policy := &api.TracingPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "trust-policy"},
+		Spec: api.TracingPolicySpec{Java: &api.JavaSpec{
+			Trust: &api.JavaTrust{LowerTrust: api.JavaRestrictions{DenyNetwork: true}},
+		}},
+	}
+	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
+	require.ErrorContains(t, err, "lower-trust backend is not integrated")
+}
+
 func TestJavaPolicyRejectsPrivatePIDNamespace(t *testing.T) {
 	hostProc := t.TempDir()
 	nsDir := filepath.Join(hostProc, "1", "ns")

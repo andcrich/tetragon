@@ -199,3 +199,42 @@ func TestMethodDefinitionAndEntrySubmission(t *testing.T) {
 	require.Equal(t, "policy", values[7])
 	require.Equal(t, "hit", values[8])
 }
+
+func TestClassPublicationRequiresExactInitialDefinition(t *testing.T) {
+	c := &session{pid: 123, startTicks: 456,
+		classes: make(map[uint64]classDefinition)}
+	for _, source := range []struct {
+		loader, generation uint64
+		kind               uint16
+	}{
+		{7, 9, ClassLoadInitial},
+		{8, 10, ClassLoadExisting},
+	} {
+		class := make([]byte, 32)
+		binary.LittleEndian.PutUint64(class[:8], source.loader)
+		binary.LittleEndian.PutUint64(class[8:16], source.generation)
+		binary.LittleEndian.PutUint32(class[16:20], 128)
+		binary.LittleEndian.PutUint16(class[20:22], 3)
+		binary.LittleEndian.PutUint16(class[22:24], source.kind)
+		copy(class[24:], "a/B")
+		require.NoError(t, c.classDef(class))
+	}
+	publication := make([]byte, 24)
+	binary.LittleEndian.PutUint64(publication[:8], 8)
+	binary.LittleEndian.PutUint64(publication[8:16], 9)
+	binary.LittleEndian.PutUint32(publication[16:20], 77)
+	require.ErrorContains(t, c.classPublished(publication), "unmatched")
+	require.False(t, c.classes[9].evidence.DefinitionPublished)
+	binary.LittleEndian.PutUint64(publication[:8], 7)
+	require.NoError(t, c.classPublished(publication))
+	require.True(t, c.classes[9].evidence.DefinitionPublished)
+	require.Equal(t, uint32(77), c.classes[9].evidence.Identity.DefiningTID)
+	require.Equal(t, TrustUnknown, ClassifyClass(c.classes[9].evidence).Trust)
+	require.ErrorContains(t, c.classPublished(publication), "duplicate")
+	binary.LittleEndian.PutUint64(publication[:8], 8)
+	binary.LittleEndian.PutUint64(publication[8:16], 10)
+	require.ErrorContains(t, c.classPublished(publication), "unmatched")
+	require.ErrorContains(t, c.classPublished(publication[:23]), "size")
+	binary.LittleEndian.PutUint32(publication[16:20], 0)
+	require.ErrorContains(t, c.classPublished(publication), "thread")
+}

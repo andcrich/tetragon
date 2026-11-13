@@ -22,6 +22,9 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/tetragon/pkg/bpf"
+	"github.com/cilium/tetragon/pkg/sensors/exec/execvemap"
 	"golang.org/x/sys/unix"
 )
 
@@ -73,6 +76,7 @@ type session struct {
 	conn       *net.UnixConn
 	pid        uint32
 	startTicks uint64
+	execKtime  uint64
 	ring       *Ring
 	mu         sync.Mutex
 	seq        uint32
@@ -363,6 +367,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 		conn:       conn,
 		pid:        uint32(pid),
 		startTicks: startTicks,
+		execKtime:  processExecKtime(uint32(pid)),
 		ring:       ring,
 		methods:    make(map[uint64]methodDefinition),
 		classes:    make(map[uint64]classDefinition),
@@ -472,6 +477,24 @@ func processStartTicks(pid int) (uint64, error) {
 		return 0, fmt.Errorf("process stat lacks start time")
 	}
 	return strconv.ParseUint(fields[19], 10, 64)
+}
+
+// processExecKtime reads the kernel-owned execution generation. A PID and
+// /proc start time survive exec and cannot bind class evidence to one JVM.
+// Missing or mismatched map data leaves source trust unknown.
+func processExecKtime(pid uint32) uint64 {
+	path := filepath.Join(bpf.MapPrefixPath(), "execve_map")
+	m, err := ebpf.LoadPinnedMap(path, &ebpf.LoadPinOptions{ReadOnly: true})
+	if err != nil {
+		return 0
+	}
+	defer m.Close()
+	var value execvemap.ExecveValue
+	if err := m.Lookup(&execvemap.ExecveKey{Pid: pid}, &value); err != nil ||
+		value.Process.Pid != pid {
+		return 0
+	}
+	return value.Process.Ktime
 }
 
 func peerPID(conn *net.UnixConn) (int, error) {
@@ -616,6 +639,8 @@ func (c *session) drain(ctx context.Context) error {
 			switch rec.Type {
 			case RecClassDef:
 				return c.classDef(rec.Data)
+			case RecClassPublished:
+				return c.classPublished(rec.Data)
 			case RecMethodDef:
 				return c.methodDef(rec.Data)
 			case RecMethodEntry:
@@ -688,13 +713,38 @@ func (c *session) classDef(data []byte) error {
 		callbackLen: byteLen,
 		evidence: ClassEvidence{
 			Identity: DefinitionIdentity{
-				PID: c.pid, StartTicks: c.startTicks,
+				PID: c.pid, StartTicks: c.startTicks, ExecKtime: c.execKtime,
 				LoaderID: loaderID, Generation: generation,
 			},
 			LoadKind: loadKind,
 			Origin:   OriginUnresolved,
 		},
 	}
+	return nil
+}
+
+// classPublished accepts only a ClassPrepare witness for the exact initial
+// definition identity already received from this JVM. It does not promote
+// source trust: backing and final-byte proofs remain independent requirements.
+func (c *session) classPublished(data []byte) error {
+	if len(data) != 24 {
+		return fmt.Errorf("invalid Java class publication size %d", len(data))
+	}
+	loaderID := binary.LittleEndian.Uint64(data[:8])
+	generation := binary.LittleEndian.Uint64(data[8:16])
+	definingTID := binary.LittleEndian.Uint32(data[16:20])
+	if definingTID == 0 || binary.LittleEndian.Uint32(data[20:24]) != 0 {
+		return errors.New("invalid Java class publication thread or padding")
+	}
+	definition, ok := c.classes[generation]
+	if !ok || definition.evidence.Identity.LoaderID != loaderID ||
+		definition.evidence.LoadKind != ClassLoadInitial ||
+		definition.evidence.DefinitionPublished {
+		return fmt.Errorf("unmatched or duplicate Java class publication %d", generation)
+	}
+	definition.evidence.DefinitionPublished = true
+	definition.evidence.Identity.DefiningTID = definingTID
+	c.classes[generation] = definition
 	return nil
 }
 
