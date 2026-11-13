@@ -106,6 +106,12 @@ struct tg_rec_hdr {
 #define TG_CLASS_LOAD_INITIAL 1
 #define TG_CLASS_LOAD_EXISTING 2
 
+/* ClassFileLoadHook byte snapshots. Neither stage proves file origin or the
+ * final bytes accepted by the JVM when other agents can also transform them.
+ */
+#define TG_CLASS_BYTES_CALLBACK 1
+#define TG_CLASS_BYTES_SUBMITTED 2
+
 enum {
 	TG_REC_PAD = 1,
 	/*

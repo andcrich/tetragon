@@ -94,6 +94,23 @@ void tg_java_scope_transition(uint32_t operation, uint64_t key,
 			     "r"(flags) : "memory");
 }
 
+/* A future kernel source join can observe both callback and submitted bytes
+ * on the defining thread, keyed by the agent's loader/definition identity.
+ * These snapshots do not themselves establish origin, final parser bytes, or
+ * a higher-trust classification.
+ */
+__attribute__((noinline, used, visibility("default")))
+void tg_java_class_bytes_transition(uint32_t stage, uint64_t loader_id,
+				    uint64_t generation,
+				    uint32_t load_kind,
+				    const unsigned char *bytes,
+				    uint32_t len)
+{
+	__asm__ __volatile__("" : : "r"(stage), "r"(loader_id),
+			     "r"(generation), "r"(load_kind), "r"(bytes),
+			     "r"(len) : "memory");
+}
+
 static uint64_t rd64(const unsigned char *p);
 
 static uint16_t rd16(const unsigned char *p)
@@ -1453,7 +1470,7 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 {
 	(void)jni;
 	(void)domain;
-	if (len <= 0 || excluded_class(name))
+	if (len <= 0 || (name && excluded_class(name)))
 		return;
 	pthread_mutex_lock(&g_lock);
 	uint64_t loader_id = 0;
@@ -1483,8 +1500,22 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	uint64_t generation = g_next_generation++;
 	uint16_t load_kind = redefining ? TG_CLASS_LOAD_EXISTING
 					: TG_CLASS_LOAD_INITIAL;
+	tg_java_class_bytes_transition(TG_CLASS_BYTES_CALLBACK, loader_id,
+				       generation, load_kind, bytes,
+				       (uint32_t)len);
+	/* Hidden or anonymous definitions have no selectable class name, but
+	 * still need an unproven byte transition for later source correlation.
+	 */
+	if (!name) {
+		tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED,
+					       loader_id, generation, load_kind,
+					       bytes, (uint32_t)len);
+		goto unlock;
+	}
 	unsigned char *transformed = NULL;
 	size_t transformed_len = 0;
+	const unsigned char *submitted = bytes;
+	uint32_t submitted_len = (uint32_t)len;
 	int rc = transform_class(name, loader_id, generation, load_kind, bytes,
 				 (size_t)len, &transformed, &transformed_len);
 	if (rc == 1 && transformed_len <= INT32_MAX &&
@@ -1492,7 +1523,12 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 		JVMTI_ERROR_NONE) {
 		memcpy(*new_bytes, transformed, transformed_len);
 		*new_len = (jint)transformed_len;
+		submitted = *new_bytes;
+		submitted_len = (uint32_t)transformed_len;
 	}
+	tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED, loader_id,
+				       generation, load_kind, submitted,
+				       submitted_len);
 	free(transformed);
 unlock:
 	pthread_mutex_unlock(&g_lock);
