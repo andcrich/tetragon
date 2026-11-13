@@ -187,9 +187,8 @@ type JavaSpec struct {
 type JavaTargets struct {
 	// +kubebuilder:validation:Optional
 	// Exact executable paths (as seen by the process in /proc/<pid>/exe)
-	// of JVMs the policy applies to. Tetragon enables the HotSpot attach
-	// interface before startup for these executables by setting
-	// JAVA_TOOL_OPTIONS to the required HotSpot flags (replacing its prior value).
+	// of JVMs the policy applies to. NRI supplies the JVMTI startup agent
+	// for configured namespaces without changing the Pod specification.
 	Executables []string `json:"executables,omitempty"`
 	// +kubebuilder:validation:Optional
 	// Every token must occur as a substring of one of the process arguments.

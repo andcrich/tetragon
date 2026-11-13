@@ -1,3 +1,6 @@
+{{- if and .Values.rthooks.javaAgent.namespaces (or (not .Values.rthooks.enabled) (ne .Values.rthooks.interface "nri-hook")) }}
+{{- fail "rthooks.javaAgent.namespaces requires rthooks.enabled=true and rthooks.interface=nri-hook" }}
+{{- end }}
 {{- if .Values.tetragon.enabled }}
 apiVersion: apps/v1
 kind: DaemonSet

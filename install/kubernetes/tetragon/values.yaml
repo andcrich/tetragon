@@ -579,6 +579,10 @@ rthooks:
   nriHook:
     # -- path to NRI socket
     nriSocket: "/var/run/nri/nri.sock"
+  # -- Optional runtime JVMTI injection. No workload image or Pod spec changes.
+  javaAgent:
+    namespaces: []
+    hostDir: "/var/run/tetragon/java-agent"
   # -- image for the Tetragon rthooks pod
   image:
     override: ~

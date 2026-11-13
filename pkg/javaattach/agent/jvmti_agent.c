@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 #include <sys/syscall.h>
 #include <linux/futex.h>
 #include <time.h>
@@ -82,6 +83,7 @@ static uint64_t g_next_loader_id = 1;
 static uint64_t g_next_generation = 1;
 static _Thread_local scope_frame g_scope_frames[MAX_SCOPE_FRAMES];
 static _Thread_local uint32_t g_scope_depth;
+static int g_startup_initializing;
 
 /* The kernel probe observes this call synchronously on the current JVM task.
  * The marker alone is never proof of a class's source or trust level.
@@ -1717,7 +1719,8 @@ static int handle_command(unsigned char *buf, size_t len)
 			if (h->policy_id == id)
 				h->committed = 1;
 		pthread_mutex_unlock(&g_lock);
-		retransform_policy_classes(id, 0);
+		if (!g_startup_initializing)
+			retransform_policy_classes(id, 0);
 	} else if (type == TG_MSG_POLICY_REMOVE && n == 4) {
 		uint32_t id = rd32(p);
 		pthread_mutex_lock(&g_lock);
@@ -1725,7 +1728,8 @@ static int handle_command(unsigned char *buf, size_t len)
 			if (h->policy_id == id)
 				h->committed = 0;
 		pthread_mutex_unlock(&g_lock);
-		retransform_policy_classes(id, 1);
+		if (!g_startup_initializing)
+			retransform_policy_classes(id, 1);
 		pthread_mutex_lock(&g_lock);
 		hook **h = &g_hooks;
 		while (*h) {
@@ -1756,6 +1760,9 @@ static int handle_command(unsigned char *buf, size_t len)
 			free(old);
 		}
 		pthread_mutex_unlock(&g_lock);
+	} else if (type == TG_MSG_START_READY && n == 0 &&
+		   g_startup_initializing) {
+		/* The caller leaves Agent_OnLoad only after this ACK is sent. */
 	} else
 		status = -1;
 	return ack(seq, status, 0,
@@ -1805,9 +1812,67 @@ static int connect_control(const char *path)
 	return fd;
 }
 
-JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
+static int request_capabilities(void)
 {
-	(void)reserved;
+	jvmtiCapabilities available = {0};
+	jvmtiError err = (*g_jvmti)->GetPotentialCapabilities(g_jvmti,
+							 &available);
+	if (err != JVMTI_ERROR_NONE) {
+		fprintf(stderr, "tetragon-jvmti: GetPotentialCapabilities failed %d\n",
+			err);
+		return -1;
+	}
+	if (!available.can_generate_all_class_hook_events ||
+	    !available.can_retransform_classes ||
+	    !available.can_generate_frame_pop_events ||
+	    !available.can_tag_objects) {
+		fprintf(stderr,
+			"tetragon-jvmti: unavailable capabilities: class_hook=%u "
+			"retransform=%u frame_pop=%u tag_objects=%u\n",
+			available.can_generate_all_class_hook_events,
+			available.can_retransform_classes,
+			available.can_generate_frame_pop_events,
+			available.can_tag_objects);
+		return -1;
+	}
+	jvmtiCapabilities requested = {0};
+	requested.can_generate_all_class_hook_events = 1;
+	requested.can_retransform_classes = 1;
+	requested.can_generate_frame_pop_events = 1;
+	requested.can_tag_objects = 1;
+	err = (*g_jvmti)->AddCapabilities(g_jvmti, &requested);
+	if (err != JVMTI_ERROR_NONE) {
+		fprintf(stderr, "tetragon-jvmti: AddCapabilities failed %d\n",
+			err);
+		return -1;
+	}
+	return 0;
+}
+
+static int start_control_thread(void)
+{
+	pthread_t thread;
+	int perr = pthread_create(&thread, NULL, control_thread, NULL);
+	if (perr != 0) {
+		fprintf(stderr, "tetragon-jvmti: control thread create failed %d\n",
+			perr);
+		return -1;
+	}
+	pthread_detach(thread);
+	return 0;
+}
+
+static void JNICALL startup_vm_init(jvmtiEnv *jvmti, JNIEnv *jni,
+				    jthread thread)
+{
+	(void)jvmti;
+	(void)thread;
+	if (define_hook_class(jni) != 0 || start_control_thread() != 0)
+		(*jni)->FatalError(jni, "tetragon-jvmti: startup initialization failed");
+}
+
+static jint initialize_agent(JavaVM *vm, char *options, int startup)
+{
 	if (!options || !options[0]) {
 		fprintf(stderr, "tetragon-jvmti: no socket option\n");
 		return JNI_ERR;
@@ -1823,11 +1888,21 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 		fprintf(stderr, "tetragon-jvmti: GetEnv failed\n");
 		return JNI_ERR;
 	}
+	if (request_capabilities() != 0)
+		return JNI_ERR;
 	int control_fd = connect_control(options);
 	if (control_fd < 0) {
 		fprintf(stderr, "tetragon-jvmti: connect failed for %s: %s\n",
 			options, strerror(errno));
 		return JNI_ERR;
+	}
+	if (startup) {
+		struct timeval timeout = {.tv_sec = 15};
+		if (setsockopt(control_fd, SOL_SOCKET, SO_RCVTIMEO,
+			       &timeout, sizeof(timeout)) != 0) {
+			close(control_fd);
+			return JNI_ERR;
+		}
 	}
 	pthread_mutex_lock(&g_lock);
 	g_sock = control_fd;
@@ -1839,6 +1914,8 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 		version_len = 255;
 	unsigned char packet[8 + 4 + 2 + 255] = {0};
 	wr16(packet, TG_MSG_HELLO);
+	if (startup)
+		wr16(packet + 2, TG_HELLO_STARTUP);
 	wr32(packet + 4, 0);
 	wr32(packet + 8, TG_PROTO_VERSION);
 	wr16(packet + 12, (uint16_t)version_len);
@@ -1887,20 +1964,11 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 			(unsigned long)g_ring->data_size, g_ring_len);
 		return JNI_ERR;
 	}
-	jvmtiCapabilities caps = {0};
-	caps.can_generate_all_class_hook_events = 1;
-	caps.can_retransform_classes = 1;
-	caps.can_generate_frame_pop_events = 1;
-	caps.can_tag_objects = 1;
-	jvmtiError jerr = (*g_jvmti)->AddCapabilities(g_jvmti, &caps);
-	if (jerr != JVMTI_ERROR_NONE) {
-		fprintf(stderr, "tetragon-jvmti: AddCapabilities failed %d\n",
-			jerr);
-		return JNI_ERR;
-	}
+	jvmtiError jerr;
 	JNIEnv *jni = NULL;
-	if ((*vm)->GetEnv(vm, (void **)&jni, JNI_VERSION_1_6) != JNI_OK ||
-	    define_hook_class(jni) != 0) {
+	if (!startup &&
+	    ((*vm)->GetEnv(vm, (void **)&jni, JNI_VERSION_1_6) != JNI_OK ||
+	     define_hook_class(jni) != 0)) {
 		fprintf(stderr, "tetragon-jvmti: failed to define TetragonHook "
 				"bootstrap class\n");
 		return JNI_ERR;
@@ -1908,6 +1976,8 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 	jvmtiEventCallbacks callbacks = {0};
 	callbacks.ClassFileLoadHook = class_file_load_hook;
 	callbacks.FramePop = scope_frame_pop;
+	if (startup)
+		callbacks.VMInit = startup_vm_init;
 	jerr = (*g_jvmti)->SetEventCallbacks(g_jvmti, &callbacks,
 					     sizeof(callbacks));
 	if (jerr != JVMTI_ERROR_NONE) {
@@ -1931,16 +2001,49 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 			jerr);
 		return JNI_ERR;
 	}
-	pthread_t thread;
-	int perr = pthread_create(&thread, NULL, control_thread, NULL);
-	if (perr != 0) {
-		fprintf(stderr,
-			"tetragon-jvmti: control thread create failed %d\n",
-			perr);
-		return JNI_ERR;
+	if (startup) {
+		jerr = (*g_jvmti)->SetEventNotificationMode(
+		    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, NULL);
+		if (jerr != JVMTI_ERROR_NONE) {
+			fprintf(stderr, "tetragon-jvmti: enable VMInit failed %d\n",
+				jerr);
+			return JNI_ERR;
+		}
+		g_startup_initializing = 1;
+		for (;;) {
+			int fd = -1;
+			if (receive_packet(buf, sizeof(buf), &n, &fd) != 0) {
+				fprintf(stderr, "tetragon-jvmti: startup policy handoff failed\n");
+				return JNI_ERR;
+			}
+			if (fd >= 0)
+				close(fd);
+			uint16_t type = rd16(buf);
+			if (handle_command(buf, n) != 0)
+				return JNI_ERR;
+			if (type == TG_MSG_START_READY)
+				break;
+		}
+		g_startup_initializing = 0;
+		struct timeval no_timeout = {0};
+		if (setsockopt(control_fd, SOL_SOCKET, SO_RCVTIMEO,
+			       &no_timeout, sizeof(no_timeout)) != 0)
+			return JNI_ERR;
+		return JNI_OK;
 	}
-	pthread_detach(thread);
-	return JNI_OK;
+	return start_control_thread() == 0 ? JNI_OK : JNI_ERR;
+}
+
+JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
+{
+	(void)reserved;
+	return initialize_agent(vm, options, 0);
+}
+
+JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM *vm, char *options, void *reserved)
+{
+	(void)reserved;
+	return initialize_agent(vm, options, 1);
 }
 
 /* Decode u64 in the shared little-endian protocol. */

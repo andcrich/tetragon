@@ -80,5 +80,11 @@ spec:
         hostPath:
           path: {{ quote .Values.rthooks.nriHook.nriSocket }}
           type: Socket
+{{- if .Values.rthooks.javaAgent.namespaces }}
+      - name: java-agent-host-path
+        hostPath:
+          path: {{ quote .Values.rthooks.javaAgent.hostDir }}
+          type: DirectoryOrCreate
+{{- end }}
 {{- end }}
 {{- end }}

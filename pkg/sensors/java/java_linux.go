@@ -32,6 +32,7 @@ const (
 	sensorName               = "java"
 	installedNativeAgentPath = "/usr/lib/tetragon/tetragon-jvmti.so"
 	sourceNativeAgentPath    = "pkg/javaattach/agent/tetragon-jvmti.so"
+	startupAgentDir          = "/var/run/tetragon/java-agent"
 	scanInterval             = time.Second
 	retryInterval            = 5 * time.Second
 )
@@ -51,6 +52,7 @@ type javaSensor struct {
 	executables  map[string]struct{}
 	argsContain  []string
 	active       map[int]processIdentity
+	startup      map[int]uint64
 	lastAttempt  map[int]time.Time
 	stop         chan struct{}
 	done         chan struct{}
@@ -104,7 +106,7 @@ func optionSocketPath() string {
 	if option.Config.JavaAgentSocketPath != "" {
 		return option.Config.JavaAgentSocketPath
 	}
-	return "/var/run/tetragon/java.sock"
+	return filepath.Join(startupAgentDir, "java.sock")
 }
 
 func resolveNativeAgentPath(configuredPath string) (string, error) {
@@ -137,6 +139,31 @@ func resolveNativeAgentPathFrom(configuredPath, workingDir, installedPath string
 	return "", fmt.Errorf("JVMTI agent unavailable: checked source path %q and installed path %q", filepath.Join(workingDir, sourceNativeAgentPath), installedPath)
 }
 
+func publishNativeAgent(source, dir string) error {
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return fmt.Errorf("read JVMTI startup agent: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("create JVMTI startup directory: %w", err)
+	}
+	f, err := os.CreateTemp(dir, ".tetragon-jvmti-*.so")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(0555)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, "tetragon-jvmti.so"))
+}
+
 func (policyHandler) PolicyHandler(
 	policy tracingpolicy.TracingPolicy,
 	filterID policyfilter.PolicyID,
@@ -167,8 +194,8 @@ func (policyHandler) PolicyHandler(
 			}
 		}
 	}
-	if len(spec.Hooks) == 0 && len(executables) == 0 {
-		return nil, errors.New("Java policy without method hooks needs at least one executable target")
+	if len(spec.Hooks) == 0 {
+		return nil, errors.New("Java policy needs a method hook until agent-backed provenance controls are available")
 	}
 	agentEnabled := len(spec.Hooks) != 0
 	agentPath := ""
@@ -178,7 +205,7 @@ func (policyHandler) PolicyHandler(
 			return nil, fmt.Errorf("check Java host PID visibility: %w", err)
 		}
 		if !shared {
-			return nil, errors.New("Java JVMTI attach requires the host PID namespace")
+			return nil, errors.New("Java JVM discovery requires the host PID namespace")
 		}
 		agentPath, err = resolveNativeAgentPath(option.Config.JavaAgentPath)
 		if err != nil {
@@ -226,9 +253,12 @@ func (policyHandler) PolicyHandler(
 	if spec.Targets != nil {
 		args = append(args, spec.Targets.ProcessArgsContains...)
 	}
-	bpfSensor, err := startupSensor(policy, executables)
-	if err != nil {
-		return nil, fmt.Errorf("create Java startup sensor: %w", err)
+	// The agent is supplied by NRI before Java starts. Java policies never
+	// activate the legacy _start detour or resolve the JDK with ldd.
+	bpfSensor := &sensors.Sensor{
+		Name:      sensorName + ":" + policy.TpName(),
+		Policy:    policy.TpName(),
+		Namespace: policy.TpNamespace(),
 	}
 	return &javaSensor{
 		Sensor:       bpfSensor,
@@ -238,13 +268,14 @@ func (policyHandler) PolicyHandler(
 		executables:  executables,
 		argsContain:  args,
 		active:       make(map[int]processIdentity),
+		startup:      make(map[int]uint64),
 		lastAttempt:  make(map[int]time.Time),
 	}, nil
 }
 
 func samePIDNamespace(procRoot, hostProcRoot string) (bool, error) {
 	// hostProcRoot must be the configured host procfs mount. This checks
-	// whether Java Attach can address host PIDs; it is not class provenance.
+	// whether Java discovery can address host PIDs; it is not class provenance.
 	local, err := os.Readlink(filepath.Join(procRoot, "self", "ns", "pid"))
 	if err != nil {
 		return false, err
@@ -285,6 +316,15 @@ func (s *javaSensor) Load(bpfDir string) error {
 		s.lastAttempt = make(map[int]time.Time)
 	}
 	s.mu.Unlock()
+	if s.agentEnabled {
+		if err := publishNativeAgent(s.agentPath, filepath.Dir(optionSocketPath())); err != nil {
+			s.mu.Lock()
+			s.stop = nil
+			s.done = nil
+			s.mu.Unlock()
+			return err
+		}
+	}
 	if len(s.Progs) != 0 {
 		if err := s.Sensor.Load(bpfDir); err != nil {
 			if s.agentEnabled {
@@ -303,6 +343,12 @@ func (s *javaSensor) Load(bpfDir string) error {
 		return nil
 	}
 	server := ensureServer()
+	readyCtx, cancelReady := context.WithTimeout(context.Background(), 5*time.Second)
+	readyErr := server.WaitReady(readyCtx)
+	cancelReady()
+	if readyErr != nil {
+		return fmt.Errorf("Java agent control socket not ready: %w", readyErr)
+	}
 	if err := server.SetPolicy(s.policy); err != nil {
 		if s.Sensor.Loaded {
 			_ = s.Sensor.Unload(true)
@@ -347,10 +393,17 @@ func (s *javaSensor) scan() error {
 	var first error
 	for _, target := range candidates {
 		present[target.pid] = target.startTicks
-		if current, ok := s.active[target.pid]; ok && current.startTicks == target.startTicks {
-			continue
-		} else if ok {
+		current, ok := s.active[target.pid]
+		if ok && current.startTicks == target.startTicks {
+			if s.startup[target.pid] != target.startTicks ||
+				server.StartupPending(uint32(target.pid), target.startTicks) ||
+				server.HasSession(uint32(target.pid), target.startTicks) {
+				continue
+			}
+		}
+		if ok {
 			delete(s.active, target.pid)
+			delete(s.startup, target.pid)
 			server.RevokeProcess(s.policy.ID, uint32(target.pid), current.startTicks)
 			attachedMu.Lock()
 			if refs := attachedVMs[current]; refs <= 1 {
@@ -360,6 +413,13 @@ func (s *javaSensor) scan() error {
 			}
 			attachedMu.Unlock()
 		}
+		// A native startup agent must already have connected from Agent_OnLoad.
+		// Never invoke the live Attach API while that startup is blocked waiting
+		// for policy: it can deadlock and it misses earlier class definitions.
+		if !server.StartupPending(uint32(target.pid), target.startTicks) &&
+			!server.HasSession(uint32(target.pid), target.startTicks) {
+			continue
+		}
 		if last, ok := s.lastAttempt[target.pid]; ok && time.Since(last) < retryInterval {
 			continue
 		}
@@ -368,27 +428,16 @@ func (s *javaSensor) scan() error {
 			first = fmt.Errorf("apply Java policy to pid %d: %w", target.pid, err)
 			continue
 		}
-		attachedMu.Lock()
-		refs := attachedVMs[target]
-		if refs > 0 {
-			attachedVMs[target] = refs + 1
+		if server.StartupPending(uint32(target.pid), target.startTicks) ||
+			server.HasSession(uint32(target.pid), target.startTicks) {
+			attachedMu.Lock()
+			attachedVMs[target]++
 			attachedMu.Unlock()
 			s.active[target.pid] = target
+			s.startup[target.pid] = target.startTicks
 			delete(s.lastAttempt, target.pid)
 			continue
 		}
-		if err := s.attach(target); err != nil {
-			attachedMu.Unlock()
-			server.RevokeProcess(s.policy.ID, uint32(target.pid), target.startTicks)
-			if first == nil {
-				first = fmt.Errorf("attach JVMTI agent to pid %d: %w", target.pid, err)
-			}
-			continue
-		}
-		attachedVMs[target] = 1
-		attachedMu.Unlock()
-		s.active[target.pid] = target
-		delete(s.lastAttempt, target.pid)
 	}
 	for pid, target := range s.active {
 		if start, ok := present[pid]; ok && start == target.startTicks {
@@ -397,6 +446,7 @@ func (s *javaSensor) scan() error {
 		current, err := readProcessIdentity(pid)
 		if err != nil || current.startTicks != target.startTicks {
 			delete(s.active, pid)
+			delete(s.startup, pid)
 			server.RevokeProcess(s.policy.ID, uint32(pid), target.startTicks)
 			attachedMu.Lock()
 			if refs := attachedVMs[target]; refs <= 1 {
@@ -495,6 +545,7 @@ func (s *javaSensor) unload(removePolicy func(uint32) error) error {
 		}
 		attachedMu.Unlock()
 		clear(s.active)
+		clear(s.startup)
 		clear(s.lastAttempt)
 		s.mu.Unlock()
 	} else if !s.Loaded {

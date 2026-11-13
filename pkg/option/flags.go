@@ -562,7 +562,7 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.String(KeyServerAddress, "localhost:54321", "gRPC server address (e.g. 'localhost:54321' or 'unix:///var/run/tetragon/tetragon.sock'). An empty address disables the gRPC server. WARNING: Exposing gRPC on a TCP socket without TLS client verification exposes Tetragon to unprivileged users on the host or with network access.")
 	flags.String(KeyGopsAddr, "", "gops server address (e.g. 'localhost:8118'). Disabled by default")
 	flags.String(KeyJavaAgentPath, "", "Path to the JVMTI Java monitoring agent shared library")
-	flags.String(KeyJavaAgentSocketPath, "/var/run/tetragon/java.sock", "Unix socket used by the JVMTI Java monitoring agent")
+	flags.String(KeyJavaAgentSocketPath, "/var/run/tetragon/java-agent/java.sock", "Unix socket used by the JVMTI Java monitoring agent")
 	flags.Bool(KeyEnableProcessCred, false, "Enable process_cred events")
 	flags.Bool(KeyEnableProcessNs, false, "Enable namespace information in process_exec and process_kprobe events")
 	flags.Uint(KeyEventQueueSize, 10000, "Set the size of the internal event queue.")

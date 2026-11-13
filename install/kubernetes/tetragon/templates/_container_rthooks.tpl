@@ -11,6 +11,10 @@
     - {{ printf "--host-install-dir=%v" .Values.rthooks.installDir | quote }}
     - --oci-hooks.local-dir={{ include "container.tetragonOCIHookSetup.hooksPath" . }}
     - --daemonize
+{{- if and (eq .Values.rthooks.interface "nri-hook") .Values.rthooks.javaAgent.namespaces }}
+    - {{ printf "--java-agent-namespaces=%s" (join "," .Values.rthooks.javaAgent.namespaces) | quote }}
+    - {{ printf "--java-agent-host-dir=%s" .Values.rthooks.javaAgent.hostDir | quote }}
+{{- end }}
     - hook-args
     - {{ printf "--grpc-address=%v" .Values.tetragon.grpc.address | quote }}
     - --fail-allow-namespaces
@@ -38,6 +42,11 @@
 {{- if (eq .Values.rthooks.interface "nri-hook") }}
     - name: nri-socket-path
       mountPath: {{ .Values.rthooks.nriHook.nriSocket | quote }}
+{{- if .Values.rthooks.javaAgent.namespaces }}
+    - name: java-agent-host-path
+      mountPath: {{ .Values.rthooks.javaAgent.hostDir | quote }}
+      readOnly: true
+{{- end }}
 {{- end }}
 {{- with .Values.rthooks.resources }}
   resources:

@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/containerd/nri/pkg/api"
 	"github.com/containerd/nri/pkg/stub"
@@ -47,8 +49,61 @@ func (p *plugin) CreateContainer(
 		},
 	}
 	adjust.AddHooks(&hooks)
+	if err := p.addJavaAgent(adjust, pod, container); err != nil {
+		return nil, nil, err
+	}
 	p.log.Info("Added tetragon-oci-hook to container", "name", container.Name, "id", container.Id)
 	return adjust, nil, nil
+}
+
+const javaAgentContainerDir = "/run/tetragon-java"
+
+func (p *plugin) addJavaAgent(adjust *api.ContainerAdjustment, pod *api.PodSandbox, container *api.Container) error {
+	if pod == nil || container == nil || p.conf.JavaAgentNamespaces == "" {
+		return nil
+	}
+	selected := false
+	for _, namespace := range strings.Split(p.conf.JavaAgentNamespaces, ",") {
+		if strings.TrimSpace(namespace) == pod.Namespace {
+			selected = true
+			break
+		}
+	}
+	if !selected {
+		return nil
+	}
+	if !filepath.IsAbs(p.conf.JavaAgentHostDir) {
+		return fmt.Errorf("Java agent host directory must be absolute")
+	}
+	for _, name := range []string{"tetragon-jvmti.so", "java.sock"} {
+		info, err := os.Stat(filepath.Join(p.conf.JavaAgentHostDir, name))
+		if err != nil {
+			return fmt.Errorf("Java agent startup resource %s unavailable: %w", name, err)
+		}
+		if (name == "java.sock" && info.Mode()&os.ModeSocket == 0) ||
+			(name != "java.sock" && !info.Mode().IsRegular()) {
+			return fmt.Errorf("Java agent startup resource %s has the wrong file type", name)
+		}
+	}
+	option := "-agentpath:" + javaAgentContainerDir + "/tetragon-jvmti.so=" + javaAgentContainerDir + "/java.sock"
+	current := ""
+	for _, env := range container.Env {
+		if value, ok := strings.CutPrefix(env, "JAVA_TOOL_OPTIONS="); ok {
+			current = value
+			break
+		}
+	}
+	if strings.Contains(current, option) {
+		return fmt.Errorf("Java agent startup option is already present")
+	}
+	adjust.AddMount(&api.Mount{
+		Destination: javaAgentContainerDir,
+		Type:        "bind",
+		Source:      p.conf.JavaAgentHostDir,
+		Options:     []string{"rbind", "ro"},
+	})
+	adjust.AddEnv("JAVA_TOOL_OPTIONS", strings.TrimSpace(current+" "+option))
+	return nil
 }
 
 func (i *Install) nriHookStart(log *slog.Logger) {

@@ -26,6 +26,9 @@ const (
 	MsgPolicyCommit = 4
 	MsgPolicyRemove = 5
 	MsgAck          = 6
+	MsgStartReady   = 7
+
+	HelloStartup = 1
 
 	MsgHdrSize = 8 // u16 type, u16 flags, u32 seq
 )

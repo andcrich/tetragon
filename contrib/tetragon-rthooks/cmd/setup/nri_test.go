@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Authors of Tetragon
+
+package main
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/containerd/nri/pkg/api"
+)
+
+func TestJavaAgentRuntimeAdjustment(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tetragon-jvmti.so"), []byte("test"), 0555); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "java.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	p := &plugin{conf: &Install{JavaAgentNamespaces: "java-demo", JavaAgentHostDir: dir}}
+	container := &api.Container{Env: []string{"OTHER=value", "JAVA_TOOL_OPTIONS=-Xmx64m"}}
+	adjust := &api.ContainerAdjustment{}
+	if err := p.addJavaAgent(adjust, &api.PodSandbox{Namespace: "other"}, container); err != nil {
+		t.Fatal(err)
+	}
+	if len(adjust.Mounts) != 0 || len(adjust.Env) != 0 {
+		t.Fatal("unselected namespace was modified")
+	}
+	if err := p.addJavaAgent(adjust, &api.PodSandbox{Namespace: "java-demo"}, container); err != nil {
+		t.Fatal(err)
+	}
+	if len(adjust.Mounts) != 1 || adjust.Mounts[0].Source != dir ||
+		len(adjust.Env) != 1 || adjust.Env[0].Key != "JAVA_TOOL_OPTIONS" ||
+		!strings.HasPrefix(adjust.Env[0].Value, "-Xmx64m -agentpath:") {
+		t.Fatalf("unexpected adjustment: mounts=%v env=%v", adjust.Mounts, adjust.Env)
+	}
+	if err := os.Remove(filepath.Join(dir, "tetragon-jvmti.so")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.addJavaAgent(&api.ContainerAdjustment{}, &api.PodSandbox{Namespace: "java-demo"}, container); err == nil {
+		t.Fatal("missing startup agent was accepted")
+	}
+}

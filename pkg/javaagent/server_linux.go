@@ -53,7 +53,16 @@ type Server struct {
 	policies   map[uint32]Policy
 	sessions   map[*session]struct{}
 	authorized map[uint32]map[uint32]uint64 // pid -> policy id -> process start ticks
+	startup    map[processKey]struct{}
 	listener   net.Listener
+	ready      chan struct{}
+	readyErr   error
+	readyOnce  sync.Once
+}
+
+type processKey struct {
+	pid        uint32
+	startTicks uint64
 }
 
 type session struct {
@@ -83,7 +92,46 @@ func NewServer(path string, sink EventSink) *Server {
 		policies:   make(map[uint32]Policy),
 		sessions:   make(map[*session]struct{}),
 		authorized: make(map[uint32]map[uint32]uint64),
+		startup:    make(map[processKey]struct{}),
+		ready:      make(chan struct{}),
 	}
+}
+
+// WaitReady waits until the control socket is bound and accessible to new JVMs.
+func (s *Server) WaitReady(ctx context.Context) error {
+	select {
+	case <-s.ready:
+		return s.readyErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Server) signalReady(err error) {
+	s.readyOnce.Do(func() {
+		s.readyErr = err
+		close(s.ready)
+	})
+}
+
+// StartupPending identifies a JVM whose Agent_OnLoad is waiting for policy
+// enrollment. The peer PID and process start time are read from the kernel.
+func (s *Server) StartupPending(pid uint32, startTicks uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.startup[processKey{pid: pid, startTicks: startTicks}]
+	return ok
+}
+
+func (s *Server) HasSession(pid uint32, startTicks uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c := range s.sessions {
+		if c.pid == pid && c.startTicks == startTicks {
+			return true
+		}
+	}
+	return false
 }
 
 // AllowProcess authorizes the given policy to attach one process identity to
@@ -184,7 +232,8 @@ func (s *Server) RemovePolicy(id uint32) error {
 	return errors.Join(errs...)
 }
 
-func (s *Server) Listen(ctx context.Context) error {
+func (s *Server) Listen(ctx context.Context) (err error) {
+	defer func() { s.signalReady(err) }()
 	if s.path == "" || !filepath.IsAbs(s.path) || strings.ContainsRune(s.path, '\x00') {
 		return fmt.Errorf("invalid Java IPC socket path %q", s.path)
 	}
@@ -202,6 +251,7 @@ func (s *Server) Listen(ctx context.Context) error {
 		l.Close()
 		return err
 	}
+	s.signalReady(nil)
 	defer os.Remove(s.path)
 	go func() { <-ctx.Done(); _ = l.Close() }()
 	for {
@@ -226,20 +276,8 @@ func (s *Server) handle(conn *net.UnixConn) {
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	allowed := s.authorized[uint32(pid)]
-	valid := false
-	for _, start := range allowed {
-		if start == startTicks {
-			valid = true
-			break
-		}
-	}
-	s.mu.Unlock()
-	if !valid {
-		return
-	}
 	buf := make([]byte, MsgMaxSize)
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	n, _, flags, _, err := conn.ReadMsgUnix(buf, nil)
 	if err != nil || flags&unix.MSG_TRUNC != 0 {
 		return
@@ -252,6 +290,55 @@ func (s *Server) handle(conn *net.UnixConn) {
 	if version != ProtoVersion {
 		return
 	}
+	if h.Flags & ^uint16(HelloStartup) != 0 {
+		return
+	}
+	startup := h.Flags&HelloStartup != 0
+	key := processKey{pid: uint32(pid), startTicks: startTicks}
+	if startup {
+		s.mu.Lock()
+		if _, exists := s.startup[key]; exists {
+			s.mu.Unlock()
+			return
+		}
+		for c := range s.sessions {
+			if c.pid == key.pid && c.startTicks == key.startTicks {
+				s.mu.Unlock()
+				return
+			}
+		}
+		s.startup[key] = struct{}{}
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			delete(s.startup, key)
+			s.mu.Unlock()
+		}()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		s.mu.Lock()
+		valid := false
+		for _, start := range s.authorized[key.pid] {
+			if start == startTicks {
+				valid = true
+				break
+			}
+		}
+		s.mu.Unlock()
+		if valid {
+			break
+		}
+		if !startup || time.Now().After(deadline) {
+			return
+		}
+		current, err := processStartTicks(pid)
+		if err != nil || current != startTicks {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = conn.SetReadDeadline(time.Time{})
 	ring, err := NewRing(4 << 20)
 	if err != nil {
 		return
@@ -289,6 +376,11 @@ func (s *Server) handle(conn *net.UnixConn) {
 	}
 	for _, p := range policies {
 		if err := c.apply(p); err != nil {
+			return
+		}
+	}
+	if startup {
+		if err := c.command(MsgStartReady, nil); err != nil {
 			return
 		}
 	}
@@ -443,6 +535,9 @@ func (c *session) remove(id uint32) error {
 
 func (c *session) drain(ctx context.Context) error {
 	for {
+		if c.peerClosed() {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -485,6 +580,22 @@ func (c *session) drain(ctx context.Context) error {
 		}
 		atomic.StoreUint32(waiting, 0)
 	}
+}
+
+func (c *session) peerClosed() bool {
+	raw, err := c.conn.SyscallConn()
+	if err != nil {
+		return true
+	}
+	closed := false
+	err = raw.Control(func(fd uintptr) {
+		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLHUP | unix.POLLERR | unix.POLLRDHUP}}
+		if n, e := unix.Poll(poll, 0); e != nil || n > 0 &&
+			poll[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLRDHUP) != 0 {
+			closed = true
+		}
+	})
+	return err != nil || closed
 }
 
 func (c *session) methodDef(data []byte) error {

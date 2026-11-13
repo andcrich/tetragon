@@ -27,6 +27,9 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if .Values.rthooks.javaAgent.namespaces }}
+    - {{ printf "--java-agent-socket-path=%s/java.sock" (trimSuffix "/" .Values.rthooks.javaAgent.hostDir) | quote }}
+{{- end }}
   volumeMounts:
     {{- with .Values.tetragon.extraVolumeMounts }}
       {{- toYaml . | nindent 4 }}

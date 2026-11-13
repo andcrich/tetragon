@@ -42,7 +42,12 @@ enum {
 	TG_MSG_POLICY_REMOVE = 5,
 	/* agent -> tetragon: u32 seq, i32 status, u32 classes, str error */
 	TG_MSG_ACK = 6,
+	/* tetragon -> startup agent: all initial policies have been committed */
+	TG_MSG_START_READY = 7,
 };
+
+/* HELLO header flags: the agent is running before JVM initialization. */
+#define TG_HELLO_STARTUP 1
 
 /* hook kinds */
 enum {

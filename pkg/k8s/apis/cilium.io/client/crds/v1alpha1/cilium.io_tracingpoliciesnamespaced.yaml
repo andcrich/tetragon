@@ -1767,9 +1767,8 @@ spec:
                       executables:
                         description: |-
                           Exact executable paths (as seen by the process in /proc/<pid>/exe)
-                          of JVMs the policy applies to. Tetragon enables the HotSpot attach
-                          interface before startup for these executables by setting
-                          JAVA_TOOL_OPTIONS to the required HotSpot flags (replacing its prior value).
+                          of JVMs the policy applies to. NRI supplies the JVMTI startup agent
+                          for configured namespaces without changing the Pod specification.
                         items:
                           type: string
                         type: array

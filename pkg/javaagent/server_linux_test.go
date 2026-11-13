@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Authors of Tetragon
+
+//go:build linux
+
+package javaagent
+
+import (
+	"context"
+	"encoding/binary"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestStartupWaitsForAuthorizationAndPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "java.sock")
+	server := NewServer(path, nil)
+	if err := server.SetPolicy(Policy{ID: 77, Name: "startup-test"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = server.Listen(ctx) }()
+	readyCtx, cancelReady := context.WithTimeout(ctx, time.Second)
+	defer cancelReady()
+	for i := 0; i < 2; i++ {
+		if err := server.WaitReady(readyCtx); err != nil {
+			t.Fatalf("control socket readiness %d: %v", i, err)
+		}
+	}
+	var conn *net.UnixConn
+	var err error
+	for i := 0; i < 100; i++ {
+		conn, err = net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: path, Net: "unixpacket"})
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	version := make([]byte, 6)
+	binary.LittleEndian.PutUint32(version, ProtoVersion)
+	hello, err := (Header{Type: MsgHello, Flags: HelloStartup}).Message(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	pid := uint32(os.Getpid())
+	startTicks, err := processStartTicks(int(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100 && !server.StartupPending(pid, startTicks); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !server.StartupPending(pid, startTicks) {
+		t.Fatal("startup connection was not registered")
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 16)); err == nil {
+		t.Fatal("ring was sent before policy authorization")
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := server.AllowProcess(77, pid, startTicks); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, MsgMaxSize)
+	oob := make([]byte, unix.CmsgSpace(4))
+	n, oobn, _, _, err := conn.ReadMsgUnix(buf, oob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := ParseMessage(buf[:n])
+	if err != nil || h.Type != MsgRing {
+		t.Fatalf("expected ring handoff, got header=%+v error=%v", h, err)
+	}
+	msgs, err := unix.ParseSocketControlMessage(oob[:oobn])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range msgs {
+		fds, err := unix.ParseUnixRights(&msg)
+		if err == nil {
+			for _, fd := range fds {
+				_ = unix.Close(fd)
+			}
+		}
+	}
+	for _, expected := range []uint16{MsgPolicyCommit, MsgStartReady} {
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, _, err = ParseMessage(buf[:n])
+		if err != nil || h.Type != expected {
+			t.Fatalf("expected message %d, got %+v: %v", expected, h, err)
+		}
+		ack, err := (Header{Type: MsgAck, Seq: h.Seq}).Message(make([]byte, 12))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(ack); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !server.HasSession(pid, startTicks) {
+		t.Fatal("authorized startup session was not active")
+	}
+	_ = conn.Close()
+	for i := 0; i < 100 && server.HasSession(pid, startTicks); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if server.HasSession(pid, startTicks) {
+		t.Fatal("closed startup session was not cleaned up")
+	}
+}
+
+func TestStartupAgentWithRealJVM(t *testing.T) {
+	java := os.Getenv("TG_TEST_JAVA")
+	agent := os.Getenv("TG_TEST_JVM_AGENT")
+	if java == "" || agent == "" {
+		t.Skip("set TG_TEST_JAVA and TG_TEST_JVM_AGENT for the JDK startup test")
+	}
+	path := filepath.Join(t.TempDir(), "java.sock")
+	server := NewServer(path, nil)
+	if err := server.SetPolicy(Policy{ID: 99, Name: "real-jvm-startup"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	go func() { _ = server.Listen(ctx) }()
+	for i := 0; i < 100; i++ {
+		if _, err := os.Stat(path); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cmd := exec.CommandContext(ctx, java, "-agentpath:"+agent+"="+path, "-version")
+	var output strings.Builder
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := uint32(cmd.Process.Pid)
+	startTicks, err := processStartTicks(int(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300 && !server.StartupPending(pid, startTicks); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !server.StartupPending(pid, startTicks) {
+		t.Fatalf("JVM did not enter the startup handshake: %s", output.String())
+	}
+	if err := server.AllowProcess(99, pid, startTicks); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("JVM failed after startup policy commit: %v\n%s", err, output.String())
+	}
+	if !strings.Contains(output.String(), "version \"21") {
+		t.Fatalf("unexpected JDK output: %s", output.String())
+	}
+}
