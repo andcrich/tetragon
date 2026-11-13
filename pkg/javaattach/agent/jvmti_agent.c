@@ -217,7 +217,7 @@ static int ring_write(uint32_t type, const void *payload, uint32_t payload_len)
 	if (prod - cons + need > data_size) {
 		if (type == TG_REC_METHOD_ENTRY)
 			atomic_fetch_add(&g_ring->dropped, 1);
-		else if (type == TG_REC_METHOD_DEF)
+		else if (type == TG_REC_METHOD_DEF || type == TG_REC_CLASS_DEF)
 			atomic_fetch_add(&g_ring->dropped_defs, 1);
 		pthread_mutex_unlock(&g_ring_lock);
 		return -1;
@@ -276,6 +276,25 @@ static int emit_def(method_match *m)
 	    ring_write(TG_REC_METHOD_DEF, p, (uint32_t)(40 + cl + nl + dl));
 	free(p);
 	return rc;
+}
+
+static void emit_class_def(uint64_t loader_id, uint64_t generation,
+			   uint16_t load_kind, const char *name, uint32_t byte_len)
+{
+	size_t cl = name ? strlen(name) : 0;
+	if (cl > MAX_CLASS_NAME || cl > UINT16_MAX) {
+		atomic_fetch_add(&g_ring->dropped_defs, 1);
+		return;
+	}
+	unsigned char p[24 + MAX_CLASS_NAME] = {0};
+	wr64(p, loader_id);
+	wr64(p + 8, generation);
+	wr32(p + 16, byte_len);
+	wr16(p + 20, (uint16_t)cl);
+	wr16(p + 22, load_kind);
+	if (cl)
+		memcpy(p + 24, name, cl);
+	(void)ring_write(TG_REC_CLASS_DEF, p, (uint32_t)(24 + cl));
 }
 
 static int eq(const char *a, const char *b)
@@ -1502,6 +1521,7 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	uint64_t generation = g_next_generation++;
 	uint16_t load_kind = redefining ? TG_CLASS_LOAD_EXISTING
 					: TG_CLASS_LOAD_INITIAL;
+	emit_class_def(loader_id, generation, load_kind, name, (uint32_t)len);
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_CALLBACK, loader_id,
 				       generation, load_kind, bytes,
 				       (uint32_t)len);
@@ -1888,8 +1908,6 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 		fprintf(stderr, "tetragon-jvmti: GetEnv failed\n");
 		return JNI_ERR;
 	}
-	if (request_capabilities() != 0)
-		return JNI_ERR;
 	int control_fd = connect_control(options);
 	if (control_fd < 0) {
 		fprintf(stderr, "tetragon-jvmti: connect failed for %s: %s\n",
@@ -1931,12 +1949,26 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	unsigned char buf[TG_MSG_MAX_SIZE];
 	size_t n = 0;
 	int passed = -1;
-	if (receive_packet(buf, sizeof(buf), &n, &passed) != 0 ||
-	    rd16(buf) != TG_MSG_RING || n < 16 || passed < 0) {
+	int received = receive_packet(buf, sizeof(buf), &n, &passed);
+	if (received == 0 && startup && n == 8 && passed < 0 &&
+	    rd16(buf) == TG_MSG_START_SKIP && rd16(buf + 2) == 0 &&
+	    rd32(buf + 4) == 0) {
+		/* No loaded policy selects this JVM; no callbacks were installed. */
+		pthread_mutex_lock(&g_lock);
+		g_sock = -1;
+		pthread_mutex_unlock(&g_lock);
+		close(control_fd);
+		return JNI_OK;
+	}
+	if (received != 0 || rd16(buf) != TG_MSG_RING || n < 16 || passed < 0) {
 		fprintf(stderr,
 			"tetragon-jvmti: ring handoff failed n=%zu type=%u "
 			"fd=%d errno=%s\n",
 			n, n >= 2 ? rd16(buf) : 0, passed, strerror(errno));
+		return JNI_ERR;
+	}
+	if (request_capabilities() != 0) {
+		close(passed);
 		return JNI_ERR;
 	}
 	g_ring_len = (size_t)rd64(buf + 8);

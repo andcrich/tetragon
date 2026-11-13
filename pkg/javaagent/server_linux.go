@@ -6,6 +6,7 @@
 package javaagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -34,10 +35,12 @@ type EventSink func(
 )
 
 type Policy struct {
-	ID    uint32
-	Name  string
-	Hooks []Hook
-	Meta  map[uint32]HookMetadata
+	ID           uint32
+	Name         string
+	Hooks        []Hook
+	Meta         map[uint32]HookMetadata
+	Executables  []string
+	ArgsContains []string
 }
 
 type HookMetadata struct {
@@ -74,8 +77,11 @@ type session struct {
 	mu         sync.Mutex
 	seq        uint32
 	methods    map[uint64]methodDefinition
+	classes    map[uint64]classDefinition // definition generation -> unproven evidence
 	applied    map[uint32]bool
 }
+
+const maxClassDefinitions = 65536
 
 type methodDefinition struct {
 	key, loaderID, generation uint64
@@ -83,6 +89,12 @@ type methodDefinition struct {
 	// This records when bytes were observed, not where they came from.
 	loadKind                          uint16
 	className, methodName, descriptor string
+}
+
+type classDefinition struct {
+	name        string
+	callbackLen uint32
+	evidence    ClassEvidence
 }
 
 func NewServer(path string, sink EventSink) *Server {
@@ -314,6 +326,9 @@ func (s *Server) handle(conn *net.UnixConn) {
 			delete(s.startup, key)
 			s.mu.Unlock()
 		}()
+		if s.skipUnmatchedStartup(conn, pid) {
+			return
+		}
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -350,6 +365,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 		startTicks: startTicks,
 		ring:       ring,
 		methods:    make(map[uint64]methodDefinition),
+		classes:    make(map[uint64]classDefinition),
 		applied:    make(map[uint32]bool),
 	}
 	s.mu.Lock()
@@ -387,6 +403,59 @@ func (s *Server) handle(conn *net.UnixConn) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	_ = c.drain(ctx)
+}
+
+// skipUnmatchedStartup serializes the no-policy decision with SetPolicy.
+// Unknown /proc state cannot skip. The sensor uses these same executable and
+// NUL-delimited argument predicates when it authorizes a matching JVM.
+func (s *Server) skipUnmatchedStartup(conn *net.UnixConn, pid int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, policy := range s.policies {
+		if len(policy.Executables) != 0 {
+			exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+			if err != nil {
+				return false
+			}
+			matched := false
+			for _, target := range policy.Executables {
+				if exe == target {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if len(policy.ArgsContains) != 0 {
+			cmd, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+			if err != nil || len(cmd) == 0 {
+				return false
+			}
+			matched := true
+			for _, token := range policy.ArgsContains {
+				found := false
+				for _, arg := range bytes.Split(cmd, []byte{0}) {
+					if bytes.Contains(arg, []byte(token)) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		return false
+	}
+	msg, _ := (Header{Type: MsgStartSkip}).Message(nil)
+	_, _ = conn.Write(msg)
+	return true
 }
 
 func processStartTicks(pid int) (uint64, error) {
@@ -545,6 +614,8 @@ func (c *session) drain(ctx context.Context) error {
 		}
 		err := c.ring.Drain(func(rec Record) error {
 			switch rec.Type {
+			case RecClassDef:
+				return c.classDef(rec.Data)
 			case RecMethodDef:
 				return c.methodDef(rec.Data)
 			case RecMethodEntry:
@@ -580,6 +651,51 @@ func (c *session) drain(ctx context.Context) error {
 		}
 		atomic.StoreUint32(waiting, 0)
 	}
+}
+
+// classDef records the agent's definition identity without promoting its
+// source. A kernel source join and JVM publication witness are still required
+// before ClassifyClass can return higher trust.
+func (c *session) classDef(data []byte) error {
+	if len(data) < 24 {
+		return fmt.Errorf("truncated Java class definition")
+	}
+	loaderID := binary.LittleEndian.Uint64(data[:8])
+	generation := binary.LittleEndian.Uint64(data[8:16])
+	byteLen := binary.LittleEndian.Uint32(data[16:20])
+	classLen := int(binary.LittleEndian.Uint16(data[20:22]))
+	loadKind := binary.LittleEndian.Uint16(data[22:24])
+	used := 24 + classLen
+	padding := (RecAlign - used%RecAlign) % RecAlign
+	if generation == 0 || byteLen == 0 || classLen > 4096 ||
+		(loadKind != ClassLoadInitial && loadKind != ClassLoadExisting) ||
+		used > len(data) || len(data)-used != padding {
+		return fmt.Errorf("invalid Java class definition identity or length")
+	}
+	for _, b := range data[used:] {
+		if b != 0 {
+			return fmt.Errorf("nonzero Java class definition padding")
+		}
+	}
+	if _, exists := c.classes[generation]; exists {
+		return fmt.Errorf("reused Java class definition generation %d", generation)
+	}
+	if len(c.classes) >= maxClassDefinitions {
+		return fmt.Errorf("Java class definition capacity exceeded")
+	}
+	c.classes[generation] = classDefinition{
+		name:        string(data[24:used]),
+		callbackLen: byteLen,
+		evidence: ClassEvidence{
+			Identity: DefinitionIdentity{
+				PID: c.pid, StartTicks: c.startTicks,
+				LoaderID: loaderID, Generation: generation,
+			},
+			LoadKind: loadKind,
+			Origin:   OriginUnresolved,
+		},
+	}
+	return nil
 }
 
 func (c *session) peerClosed() bool {
@@ -638,6 +754,11 @@ func (c *session) methodDef(data []byte) error {
 	}
 	if prior, ok := c.methods[key]; ok && prior != definition {
 		return fmt.Errorf("Java method key %d changed identity", key)
+	}
+	class, ok := c.classes[generation]
+	if !ok || class.evidence.Identity.LoaderID != loaderID ||
+		class.evidence.LoadKind != loadKind || class.name != definition.className {
+		return fmt.Errorf("Java method definition has no matching class callback")
 	}
 	c.methods[key] = definition
 	return nil

@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define TG_PROTO_VERSION 1
+#define TG_PROTO_VERSION 2
 
 /*
  * Control channel
@@ -44,6 +44,8 @@ enum {
 	TG_MSG_ACK = 6,
 	/* tetragon -> startup agent: all initial policies have been committed */
 	TG_MSG_START_READY = 7,
+	/* tetragon -> startup agent: no policy selects this JVM */
+	TG_MSG_START_SKIP = 8,
 };
 
 /* HELLO header flags: the agent is running before JVM initialization. */
@@ -95,7 +97,7 @@ struct tg_ring_hdr {
 	uint64_t consumer_pos; /* offset 128 */
 	uint8_t __pad2[56];
 	uint64_t dropped; /* offset 192, dropped METHOD_ENTRY records */
-	uint64_t dropped_defs; /* offset 200, dropped METHOD_DEF records */
+	uint64_t dropped_defs; /* offset 200, dropped CLASS_DEF or METHOD_DEF records */
 	uint32_t notify; /* offset 208, futex word */
 	uint32_t consumer_waiting; /* offset 212 */
 };
@@ -129,6 +131,12 @@ enum {
 	TG_REC_METHOD_DEF = 2,
 	/* u64 key, u64 ktime, u32 tid, u32 pad */
 	TG_REC_METHOD_ENTRY = 3,
+	/*
+	 * u64 loader_id, u64 generation, u32 callback_byte_len,
+	 * u16 class_len, u16 load_kind, class name (may be empty for hidden
+	 * definitions). This is an identity witness, not source or publication.
+	 */
+	TG_REC_CLASS_DEF = 4,
 };
 
 struct tg_rec_method_def {

@@ -19,6 +19,67 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestStartupSkipsJVMWithoutMatchingPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy *Policy
+	}{
+		{name: "no policy"},
+		{name: "nonmatching executable", policy: &Policy{ID: 1, Name: "other-exe", Executables: []string{"/never/a/java"}}},
+		{name: "nonmatching argument", policy: &Policy{ID: 2, Name: "other-arg", ArgsContains: []string{"never-present-java-policy-token"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "java.sock")
+			server := NewServer(path, nil)
+			if tc.policy != nil {
+				if err := server.SetPolicy(*tc.policy); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { _ = server.Listen(ctx) }()
+			readyCtx, cancelReady := context.WithTimeout(ctx, time.Second)
+			defer cancelReady()
+			if err := server.WaitReady(readyCtx); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: path, Net: "unixpacket"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			version := make([]byte, 6)
+			binary.LittleEndian.PutUint32(version, ProtoVersion)
+			hello, err := (Header{Type: MsgHello, Flags: HelloStartup}).Message(version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Write(hello); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			buf := make([]byte, MsgMaxSize)
+			n, err := conn.Read(buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, payload, err := ParseMessage(buf[:n])
+			if err != nil || h.Type != MsgStartSkip || len(payload) != 0 {
+				t.Fatalf("expected startup skip, got header=%+v payload=%d error=%v", h, len(payload), err)
+			}
+			pid := uint32(os.Getpid())
+			startTicks, err := processStartTicks(int(pid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if server.HasSession(pid, startTicks) {
+				t.Fatal("unmatched JVM acquired a session")
+			}
+		})
+	}
+}
+
 func TestStartupWaitsForAuthorizationAndPolicy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "java.sock")
 	server := NewServer(path, nil)
@@ -175,5 +236,41 @@ func TestStartupAgentWithRealJVM(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "version \"21") {
 		t.Fatalf("unexpected JDK output: %s", output.String())
+	}
+}
+
+func TestStartupSkipsRealJVMWithoutMatchingPolicy(t *testing.T) {
+	java := os.Getenv("TG_TEST_JAVA")
+	agent := os.Getenv("TG_TEST_JVM_AGENT")
+	if java == "" || agent == "" {
+		t.Skip("set TG_TEST_JAVA and TG_TEST_JVM_AGENT for the JDK startup test")
+	}
+	for _, tc := range []struct {
+		name   string
+		policy *Policy
+	}{
+		{name: "no policy"},
+		{name: "unmatched policy", policy: &Policy{ID: 100, Name: "other", ArgsContains: []string{"never-present-java-policy-token"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "java.sock")
+			server := NewServer(path, nil)
+			if tc.policy != nil {
+				if err := server.SetPolicy(*tc.policy); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			go func() { _ = server.Listen(ctx) }()
+			if err := server.WaitReady(ctx); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(ctx, java, "-agentpath:"+agent+"="+path, "-version")
+			output, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(output), "version \"21") {
+				t.Fatalf("unmatched JVM did not start cleanly: %v\n%s", err, output)
+			}
+		})
 	}
 }

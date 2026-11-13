@@ -117,7 +117,26 @@ func TestMethodDefinitionAndEntrySubmission(t *testing.T) {
 			4: {Message: "hit", Tags: []string{"one"}},
 		},
 	}
-	c := &session{server: s, pid: 123, methods: make(map[uint64]methodDefinition)}
+	c := &session{server: s, pid: 123, startTicks: 456,
+		methods: make(map[uint64]methodDefinition), classes: make(map[uint64]classDefinition)}
+	for _, source := range []struct {
+		loader, generation uint64
+		kind               uint16
+	}{
+		{7, 9, ClassLoadInitial},
+		{8, 10, ClassLoadExisting},
+		{7, 11, ClassLoadExisting},
+	} {
+		class := make([]byte, 32) // 24-byte identity, 3-byte name, padding.
+		binary.LittleEndian.PutUint64(class[:8], source.loader)
+		binary.LittleEndian.PutUint64(class[8:16], source.generation)
+		binary.LittleEndian.PutUint32(class[16:20], 128)
+		binary.LittleEndian.PutUint16(class[20:22], 3)
+		binary.LittleEndian.PutUint16(class[22:24], source.kind)
+		copy(class[24:], "a/B")
+		require.NoError(t, c.classDef(class))
+		require.Equal(t, TrustUnknown, ClassifyClass(c.classes[source.generation].evidence).Trust)
+	}
 	def := make([]byte, 56) // 40 bytes fixed, 9 bytes of strings, and padding.
 	binary.LittleEndian.PutUint64(def[0:8], 0x55)
 	binary.LittleEndian.PutUint64(def[8:16], 7)  // class-loader identity
@@ -158,6 +177,10 @@ func TestMethodDefinitionAndEntrySubmission(t *testing.T) {
 	unknownLoadKind := append([]byte(nil), def...)
 	binary.LittleEndian.PutUint16(unknownLoadKind[38:40], 3)
 	require.ErrorContains(t, c.methodDef(unknownLoadKind), "invalid Java method definition identity")
+	missingClass := append([]byte(nil), def...)
+	binary.LittleEndian.PutUint64(missingClass[0:8], 0x58)
+	binary.LittleEndian.PutUint64(missingClass[16:24], 12)
+	require.ErrorContains(t, c.methodDef(missingClass), "no matching class callback")
 	require.Len(t, c.methods, 3)
 	entry := make([]byte, 24)
 	binary.LittleEndian.PutUint64(entry[0:8], 0x55)

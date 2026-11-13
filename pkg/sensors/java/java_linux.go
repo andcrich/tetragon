@@ -253,6 +253,10 @@ func (policyHandler) PolicyHandler(
 	if spec.Targets != nil {
 		args = append(args, spec.Targets.ProcessArgsContains...)
 	}
+	for executable := range executables {
+		agentPolicy.Executables = append(agentPolicy.Executables, executable)
+	}
+	agentPolicy.ArgsContains = append(agentPolicy.ArgsContains, args...)
 	// The agent is supplied by NRI before Java starts. Java policies never
 	// activate the legacy _start detour or resolve the JDK with ldd.
 	bpfSensor := &sensors.Sensor{

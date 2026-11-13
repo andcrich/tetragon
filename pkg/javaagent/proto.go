@@ -14,7 +14,7 @@ import (
 // in sync). All integers are little-endian, strings are encoded as u16
 // length followed by the bytes.
 
-const ProtoVersion = 1
+const ProtoVersion = 2
 
 // Control channel messages.
 const (
@@ -27,6 +27,7 @@ const (
 	MsgPolicyRemove = 5
 	MsgAck          = 6
 	MsgStartReady   = 7
+	MsgStartSkip    = 8 // no loaded policy selects this JVM; continue without monitoring
 
 	HelloStartup = 1
 
@@ -207,9 +208,11 @@ const (
 	RecPad            = 1
 	RecMethodDef      = 2
 	RecMethodEntry    = 3
+	RecClassDef       = 4
 	ClassLoadInitial  = 1
 	ClassLoadExisting = 2
 
 	recMethodDefSize   = RecHdrSize + 40 // fixed part, strings follow
 	recMethodEntrySize = RecHdrSize + 24
+	recClassDefSize    = RecHdrSize + 24
 )
