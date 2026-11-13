@@ -37,6 +37,9 @@ exportDirectory: "/var/log/tetragon"
 # IMPORTANT: Tetragon must be on the host network for the process visibility to
 # function properly.
 hostNetwork: true
+# -- Share the host PID namespace. Automatically enabled when NRI Java agent
+# injection is configured so Tetragon can enroll JVMs by host PID.
+hostPID: false
 tetragon:
   enabled: true
   nameOverride: ""

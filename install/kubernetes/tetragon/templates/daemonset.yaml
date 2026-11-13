@@ -78,6 +78,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       hostNetwork: {{ include "tetragon.bool" .Values.hostNetwork }}
+      hostPID: {{ or .Values.hostPID (gt (len .Values.rthooks.javaAgent.namespaces) 0) }}
       {{- if (semverCompare ">= 1.33-0" .Capabilities.KubeVersion.Version) }}
       hostUsers: true
       {{- end }}
