@@ -97,11 +97,17 @@ func TestJavaSensorUnloadReleasesAttachmentReferences(t *testing.T) {
 	err := sensor.unload(func(uint32) error {
 		attachedMu.Lock()
 		defer attachedMu.Unlock()
-		require.Equal(t, 1, attachedVMs[shared])
-		require.NotContains(t, attachedVMs, sole)
+		require.Equal(t, 2, attachedVMs[shared])
+		require.Equal(t, 1, attachedVMs[sole])
 		return nil
 	})
 	require.NoError(t, err)
+	attachedMu.Lock()
+	sharedRefs := attachedVMs[shared]
+	_, solePresent := attachedVMs[sole]
+	attachedMu.Unlock()
+	require.Equal(t, 1, sharedRefs)
+	require.False(t, solePresent)
 	require.Empty(t, sensor.active)
 	require.Empty(t, sensor.lastAttempt)
 }
