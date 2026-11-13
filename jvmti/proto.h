@@ -77,7 +77,7 @@ struct tg_msg_hdr {
  */
 
 #define TG_RING_MAGIC 0x4a56544d /* "MTVJ" in little endian */
-#define TG_RING_VERSION 1
+#define TG_RING_VERSION 2
 #define TG_RING_HDR_SIZE 4096
 
 struct tg_ring_hdr {
@@ -103,11 +103,17 @@ struct tg_rec_hdr {
 
 #define TG_REC_ALIGN 8
 
+#define TG_CLASS_LOAD_INITIAL 1
+#define TG_CLASS_LOAD_EXISTING 2
+
 enum {
 	TG_REC_PAD = 1,
 	/*
-	 * u64 key, u32 policy_id, u32 hook_id, u16 class_len, u16 name_len,
-	 * u16 desc_len, u16 pad, class (internal form), name, descriptor
+	 * u64 key, u64 loader_id (zero for bootstrap), u64 generation,
+	 * u32 policy_id, u32 hook_id, u16 class_len, u16 name_len,
+	 * u16 desc_len, u16 load_kind, class (internal form), name, descriptor.
+	 * These identities correlate definitions; they do not prove source or trust.
+	 * A redefine/retransform callback does not establish the original source.
 	 */
 	TG_REC_METHOD_DEF = 2,
 	/* u64 key, u64 ktime, u32 tid, u32 pad */
@@ -117,12 +123,14 @@ enum {
 struct tg_rec_method_def {
 	struct tg_rec_hdr hdr;
 	uint64_t key;
+	uint64_t loader_id;
+	uint64_t generation;
 	uint32_t policy_id;
 	uint32_t hook_id;
 	uint16_t class_len;
 	uint16_t name_len;
 	uint16_t desc_len;
-	uint16_t __pad;
+	uint16_t load_kind;
 	/* class, name, descriptor bytes follow */
 };
 

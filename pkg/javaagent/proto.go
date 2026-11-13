@@ -182,7 +182,7 @@ const (
 // Data ring layout.
 const (
 	RingMagic   = 0x4a56544d
-	RingVersion = 1
+	RingVersion = 2
 	RingHdrSize = 4096
 
 	ringOffMagic           = 0
@@ -201,10 +201,12 @@ const (
 	RecAlign   = 8
 	RecHdrSize = 8 // u32 len, u32 type
 
-	RecPad         = 1
-	RecMethodDef   = 2
-	RecMethodEntry = 3
+	RecPad            = 1
+	RecMethodDef      = 2
+	RecMethodEntry    = 3
+	ClassLoadInitial  = 1
+	ClassLoadExisting = 2
 
-	recMethodDefSize   = RecHdrSize + 24 // fixed part, strings follow
+	recMethodDefSize   = RecHdrSize + 40 // fixed part, strings follow
 	recMethodEntrySize = RecHdrSize + 24
 )

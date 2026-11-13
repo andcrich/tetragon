@@ -69,8 +69,10 @@ type session struct {
 }
 
 type methodDefinition struct {
-	key                               uint64
-	policyID, hookID                  uint32
+	key, loaderID, generation uint64
+	policyID, hookID          uint32
+	// This records when bytes were observed, not where they came from.
+	loadKind                          uint16
 	className, methodName, descriptor string
 }
 
@@ -486,16 +488,23 @@ func (c *session) drain(ctx context.Context) error {
 }
 
 func (c *session) methodDef(data []byte) error {
-	if len(data) < 24 {
+	if len(data) < 40 {
 		return fmt.Errorf("truncated Java method definition")
 	}
 	key := binary.LittleEndian.Uint64(data[:8])
-	pol := binary.LittleEndian.Uint32(data[8:12])
-	hook := binary.LittleEndian.Uint32(data[12:16])
-	cl := int(binary.LittleEndian.Uint16(data[16:18]))
-	nl := int(binary.LittleEndian.Uint16(data[18:20]))
-	dl := int(binary.LittleEndian.Uint16(data[20:22]))
-	used := 24 + cl + nl + dl
+	loaderID := binary.LittleEndian.Uint64(data[8:16])
+	generation := binary.LittleEndian.Uint64(data[16:24])
+	loadKind := binary.LittleEndian.Uint16(data[38:40])
+	if key == 0 || generation == 0 ||
+		(loadKind != ClassLoadInitial && loadKind != ClassLoadExisting) {
+		return fmt.Errorf("invalid Java method definition identity")
+	}
+	pol := binary.LittleEndian.Uint32(data[24:28])
+	hook := binary.LittleEndian.Uint32(data[28:32])
+	cl := int(binary.LittleEndian.Uint16(data[32:34]))
+	nl := int(binary.LittleEndian.Uint16(data[34:36]))
+	dl := int(binary.LittleEndian.Uint16(data[36:38]))
+	used := 40 + cl + nl + dl
 	padding := (RecAlign - used%RecAlign) % RecAlign
 	if used > len(data) || len(data)-used != padding {
 		return fmt.Errorf("invalid Java method definition lengths")
@@ -505,14 +514,21 @@ func (c *session) methodDef(data []byte) error {
 			return fmt.Errorf("nonzero Java method definition padding")
 		}
 	}
-	c.methods[key] = methodDefinition{
+	definition := methodDefinition{
 		key:        key,
+		loaderID:   loaderID,
+		generation: generation,
 		policyID:   pol,
 		hookID:     hook,
-		className:  string(data[24 : 24+cl]),
-		methodName: string(data[24+cl : 24+cl+nl]),
-		descriptor: string(data[24+cl+nl : used]),
+		loadKind:   loadKind,
+		className:  string(data[40 : 40+cl]),
+		methodName: string(data[40+cl : 40+cl+nl]),
+		descriptor: string(data[40+cl+nl : used]),
 	}
+	if prior, ok := c.methods[key]; ok && prior != definition {
+		return fmt.Errorf("Java method key %d changed identity", key)
+	}
+	c.methods[key] = definition
 	return nil
 }
 

@@ -58,7 +58,9 @@ typedef struct hook {
 
 typedef struct method_match {
 	uint64_t key;
+	uint64_t loader_id, generation;
 	uint32_t policy_id, hook_id;
+	uint16_t load_kind;
 	char *class_name, *name, *descriptor;
 	int defined;
 	struct method_match *next;
@@ -76,6 +78,8 @@ static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static hook *g_hooks;
 static method_match *g_methods;
 static uint64_t g_next_key = 1;
+static uint64_t g_next_loader_id = 1;
+static uint64_t g_next_generation = 1;
 static _Thread_local scope_frame g_scope_frames[MAX_SCOPE_FRAMES];
 static _Thread_local uint32_t g_scope_depth;
 
@@ -234,20 +238,23 @@ static int emit_def(method_match *m)
 	       dl = strlen(m->descriptor);
 	if (cl > 65535 || nl > 65535 || dl > 65535)
 		return -1;
-	unsigned char *p = calloc(1, 24 + cl + nl + dl);
+	unsigned char *p = calloc(1, 40 + cl + nl + dl);
 	if (!p)
 		return -1;
 	wr64(p, m->key);
-	wr32(p + 8, m->policy_id);
-	wr32(p + 12, m->hook_id);
-	wr16(p + 16, (uint16_t)cl);
-	wr16(p + 18, (uint16_t)nl);
-	wr16(p + 20, (uint16_t)dl);
-	memcpy(p + 24, m->class_name, cl);
-	memcpy(p + 24 + cl, m->name, nl);
-	memcpy(p + 24 + cl + nl, m->descriptor, dl);
+	wr64(p + 8, m->loader_id);
+	wr64(p + 16, m->generation);
+	wr32(p + 24, m->policy_id);
+	wr32(p + 28, m->hook_id);
+	wr16(p + 32, (uint16_t)cl);
+	wr16(p + 34, (uint16_t)nl);
+	wr16(p + 36, (uint16_t)dl);
+	wr16(p + 38, m->load_kind);
+	memcpy(p + 40, m->class_name, cl);
+	memcpy(p + 40 + cl, m->name, nl);
+	memcpy(p + 40 + cl + nl, m->descriptor, dl);
 	int rc =
-	    ring_write(TG_REC_METHOD_DEF, p, (uint32_t)(24 + cl + nl + dl));
+	    ring_write(TG_REC_METHOD_DEF, p, (uint32_t)(40 + cl + nl + dl));
 	free(p);
 	return rc;
 }
@@ -278,11 +285,14 @@ static int class_allowed(hook *h, const char *name)
 }
 
 static method_match *find_method(const char *class_name, const char *name,
-				 const char *desc, uint32_t policy_id,
+				 const char *desc, uint64_t loader_id,
+				 uint64_t generation, uint32_t policy_id,
 				 uint32_t hook_id)
 {
 	for (method_match *m = g_methods; m; m = m->next)
-		if (m->policy_id == policy_id && m->hook_id == hook_id &&
+		if (m->loader_id == loader_id &&
+		    m->generation == generation &&
+		    m->policy_id == policy_id && m->hook_id == hook_id &&
 		    eq(m->class_name, class_name) && eq(m->name, name) &&
 		    eq(m->descriptor, desc))
 			return m;
@@ -290,17 +300,23 @@ static method_match *find_method(const char *class_name, const char *name,
 }
 
 static method_match *add_method(const char *class_name, const char *name,
-				const char *desc, uint32_t policy_id,
+				const char *desc, uint64_t loader_id,
+				uint64_t generation, uint16_t load_kind,
+				uint32_t policy_id,
 				uint32_t hook_id)
 {
 	method_match *found =
-	    find_method(class_name, name, desc, policy_id, hook_id);
+	    find_method(class_name, name, desc, loader_id, generation,
+			policy_id, hook_id);
 	if (found)
 		return found;
 	method_match *m = calloc(1, sizeof(*m));
 	if (!m)
 		return NULL;
 	m->key = g_next_key++;
+	m->loader_id = loader_id;
+	m->generation = generation;
+	m->load_kind = load_kind;
 	m->policy_id = policy_id;
 	m->hook_id = hook_id;
 	m->class_name = strdup(class_name);
@@ -1020,7 +1036,9 @@ fail:
 /* The transformer deliberately declines Code attributes whose verifier or
  * bytecode offsets it cannot safely rewrite; the original class is preserved.
  */
-static int transform_class(const char *class_name, const unsigned char *data,
+static int transform_class(const char *class_name, uint64_t loader_id,
+			   uint64_t generation, uint16_t load_kind,
+			   const unsigned char *data,
 			   size_t len, unsigned char **out, size_t *out_len)
 {
 	if (len < 10 || be32(data) != 0xcafebabe)
@@ -1128,7 +1146,8 @@ static int transform_class(const char *class_name, const unsigned char *data,
 				    class_allowed(h, class_name) &&
 				    method_allowed(h, mn, md)) {
 					method_match *m = add_method(
-					    class_name, mn, md, h->policy_id,
+					    class_name, mn, md, loader_id,
+					    generation, load_kind, h->policy_id,
 					    h->hook_id);
 					if (!m) {
 						free(mn);
@@ -1433,24 +1452,50 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 					 unsigned char **new_bytes)
 {
 	(void)jni;
-	(void)redefining;
-	(void)loader;
 	(void)domain;
 	if (len <= 0 || excluded_class(name))
 		return;
 	pthread_mutex_lock(&g_lock);
+	uint64_t loader_id = 0;
+	if (loader) {
+		jlong tag = 0;
+		if ((*jvmti)->GetTag(jvmti, loader, &tag) !=
+		    JVMTI_ERROR_NONE)
+			goto unlock;
+		/* Only this agent's positive monotonic tags identify loaders.
+		 * Loader identity alone never raises a class's trust level.
+		 */
+		if (tag < 0 || (tag > 0 && (uint64_t)tag >= g_next_loader_id))
+			goto unlock;
+		if (tag == 0) {
+			if (g_next_loader_id == 0 ||
+			    g_next_loader_id > INT64_MAX)
+				goto unlock;
+			tag = (jlong)g_next_loader_id++;
+			if ((*jvmti)->SetTag(jvmti, loader, tag) !=
+			    JVMTI_ERROR_NONE)
+				goto unlock;
+		}
+		loader_id = (uint64_t)tag;
+	}
+	if (g_next_generation == 0)
+		goto unlock;
+	uint64_t generation = g_next_generation++;
+	uint16_t load_kind = redefining ? TG_CLASS_LOAD_EXISTING
+					: TG_CLASS_LOAD_INITIAL;
 	unsigned char *transformed = NULL;
 	size_t transformed_len = 0;
-	int rc = transform_class(name, bytes, (size_t)len, &transformed,
-				 &transformed_len);
+	int rc = transform_class(name, loader_id, generation, load_kind, bytes,
+				 (size_t)len, &transformed, &transformed_len);
 	if (rc == 1 && transformed_len <= INT32_MAX &&
 	    (*jvmti)->Allocate(jvmti, (jlong)transformed_len, new_bytes) ==
 		JVMTI_ERROR_NONE) {
 		memcpy(*new_bytes, transformed, transformed_len);
 		*new_len = (jint)transformed_len;
 	}
-	pthread_mutex_unlock(&g_lock);
 	free(transformed);
+unlock:
+	pthread_mutex_unlock(&g_lock);
 }
 
 static void retransform_policy_classes(uint32_t policy_id,
@@ -1809,6 +1854,7 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
 	caps.can_generate_all_class_hook_events = 1;
 	caps.can_retransform_classes = 1;
 	caps.can_generate_frame_pop_events = 1;
+	caps.can_tag_objects = 1;
 	jvmtiError jerr = (*g_jvmti)->AddCapabilities(g_jvmti, &caps);
 	if (jerr != JVMTI_ERROR_NONE) {
 		fprintf(stderr, "tetragon-jvmti: AddCapabilities failed %d\n",
