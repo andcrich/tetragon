@@ -72,3 +72,30 @@ func TestOtherClassOriginsNeverPromote(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectiveStackTrustKeepsCallerRestrictions(t *testing.T) {
+	higher := ClassClassification{Trust: TrustHigher}
+	lower := ClassClassification{Trust: TrustLower}
+	unknown := ClassClassification{Trust: TrustUnknown}
+	for _, tc := range []struct {
+		name   string
+		frames []ClassClassification
+		want   ClassTrust
+	}{
+		{"independent higher", []ClassClassification{higher, higher}, TrustHigher},
+		{"lower through higher helper", []ClassClassification{lower, higher}, TrustLower},
+		{"higher calls lower", []ClassClassification{higher, lower}, TrustLower},
+		{"unproven helper", []ClassClassification{higher, unknown}, TrustUnknown},
+		{"empty stack", nil, TrustUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EffectiveStackTrust(tc.frames)
+			if got != tc.want {
+				t.Fatalf("EffectiveStackTrust() = %d, want %d", got, tc.want)
+			}
+			if RestrictAsLower(got) != (tc.want != TrustHigher) {
+				t.Fatalf("incorrect restriction decision for trust %d", got)
+			}
+		})
+	}
+}

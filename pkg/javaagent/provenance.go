@@ -81,3 +81,34 @@ func ClassifyClass(e ClassEvidence) ClassClassification {
 	}
 	return ClassClassification{TrustUnknown, "class source not fully proven"}
 }
+
+// EffectiveStackTrust preserves a lower-trust caller through trusted helper
+// frames. An empty or partly unproven stack is unknown; it cannot establish a
+// higher-trust operation. The caller supplies frames from one verified JVM
+// execution and invocation, not asynchronous method-entry events.
+func EffectiveStackTrust(frames []ClassClassification) ClassTrust {
+	if len(frames) == 0 {
+		return TrustUnknown
+	}
+	unknown := false
+	for _, frame := range frames {
+		switch frame.Trust {
+		case TrustLower:
+			return TrustLower
+		case TrustHigher:
+			continue
+		default:
+			unknown = true
+		}
+	}
+	if unknown {
+		return TrustUnknown
+	}
+	return TrustHigher
+}
+
+// RestrictAsLower applies the conservative lower-trust policy whenever the
+// execution cannot be positively shown to be higher trust.
+func RestrictAsLower(trust ClassTrust) bool {
+	return trust != TrustHigher
+}
