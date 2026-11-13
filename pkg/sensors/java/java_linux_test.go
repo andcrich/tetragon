@@ -63,11 +63,20 @@ func TestJavaSensorUnloadUnloadsEmbeddedSensor(t *testing.T) {
 	require.False(t, base.Loaded, "embedded sensor Unload should clear Loaded")
 }
 
-func TestWriteAgentFileRejectsExistingPath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agent.so")
-	require.NoError(t, os.WriteFile(path, []byte("existing library"), 0600))
-	require.ErrorIs(t, writeAgentFile(path, []byte("new library")), os.ErrExist)
-	got, err := os.ReadFile(path)
+func TestStageAgentFileUsesNewInode(t *testing.T) {
+	dir := t.TempDir()
+	stale := filepath.Join(dir, ".tetragon-jvmti-stale.so")
+	require.NoError(t, os.WriteFile(stale, []byte("existing library"), 0600))
+	first, err := stageAgentFile(dir, []byte("new library"))
+	require.NoError(t, err)
+	second, err := stageAgentFile(dir, []byte("new library"))
+	require.NoError(t, err)
+	require.NotEqual(t, first, second)
+	require.NotEqual(t, stale, first)
+	got, err := os.ReadFile(stale)
 	require.NoError(t, err)
 	require.Equal(t, "existing library", string(got))
+	got, err = os.ReadFile(first)
+	require.NoError(t, err)
+	require.Equal(t, "new library", string(got))
 }

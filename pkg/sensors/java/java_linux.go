@@ -403,11 +403,8 @@ func (s *javaSensor) attach(target processIdentity) error {
 		return err
 	}
 	procRoot := filepath.Join("/proc", strconv.Itoa(target.pid), "root", "tmp")
-	path := filepath.Join(
-		procRoot,
-		fmt.Sprintf(".tetragon-jvmti-%d-%d.so", target.pid, target.startTicks),
-	)
-	if err := writeAgentFile(path, data); err != nil {
+	path, err := stageAgentFile(procRoot, data)
+	if err != nil {
 		return err
 	}
 	defer os.Remove(path)
@@ -418,22 +415,30 @@ func (s *javaSensor) attach(target processIdentity) error {
 	)
 }
 
-func writeAgentFile(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0555)
+// stageAgentFile gives each attachment its own inode. A predictable stale
+// path must never be reused as executable code inside the target JVM.
+// The returned path stays present until callers have attached any probes to
+// this inode and HotSpot has loaded it; callers remove it afterward.
+func stageAgentFile(dir string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".tetragon-jvmti-*.so")
 	if err != nil {
-		return err
+		return "", err
 	}
+	path := f.Name()
 	_, werr := f.Write(data)
+	if werr == nil {
+		werr = f.Chmod(0555)
+	}
 	cerr := f.Close()
 	if werr != nil {
 		os.Remove(path)
-		return werr
+		return "", werr
 	}
 	if cerr != nil {
 		os.Remove(path)
-		return cerr
+		return "", cerr
 	}
-	return nil
+	return path, nil
 }
 
 func (s *javaSensor) Unload(_ bool) error {
