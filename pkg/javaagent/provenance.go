@@ -8,6 +8,7 @@ package javaagent
 type DefinitionIdentity struct {
 	PID        uint32
 	StartTicks uint64
+	ExecKtime  uint64 // Tetragon exec generation; start ticks survive exec
 	LoaderID   uint64 // zero is the bootstrap loader
 	Generation uint64
 }
@@ -56,6 +57,7 @@ type ClassClassification struct {
 
 func ClassifyClass(e ClassEvidence) ClassClassification {
 	if e.EvidenceLost || e.Identity.PID == 0 || e.Identity.StartTicks == 0 ||
+		e.Identity.ExecKtime == 0 ||
 		e.Identity.Generation == 0 ||
 		(e.LoadKind != ClassLoadInitial && e.LoadKind != ClassLoadExisting) {
 		return ClassClassification{TrustUnknown, "class definition evidence incomplete"}
