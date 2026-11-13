@@ -420,9 +420,6 @@ func (s *javaSensor) attach(target processIdentity) error {
 
 func writeAgentFile(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0555)
-	if errors.Is(err, os.ErrExist) {
-		return os.Chmod(path, 0555)
-	}
 	if err != nil {
 		return err
 	}

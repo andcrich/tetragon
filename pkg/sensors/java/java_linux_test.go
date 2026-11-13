@@ -6,6 +6,8 @@
 package java
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -59,4 +61,13 @@ func TestJavaSensorUnloadUnloadsEmbeddedSensor(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, base.Loaded, "embedded sensor Unload should clear Loaded")
+}
+
+func TestWriteAgentFileRejectsExistingPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.so")
+	require.NoError(t, os.WriteFile(path, []byte("existing library"), 0600))
+	require.ErrorIs(t, writeAgentFile(path, []byte("new library")), os.ErrExist)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "existing library", string(got))
 }
