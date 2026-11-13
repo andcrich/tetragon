@@ -6,6 +6,7 @@
 #include "compiler.h"
 #include "bpf_event.h"
 #include "bpf_task.h"
+#include "event_config.h"
 
 #define GENERIC_UPROBE
 #define SOPATH_MAX 128

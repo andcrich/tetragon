@@ -329,6 +329,11 @@ uprobe_dyn_state_machine(struct pt_regs *ctx, struct uprobe_regs *regs, __u32 sy
 
 	BPF_CORE_READ_INTO(&self_exec_id, task, self_exec_id);
 	pending_c = task_storage_get(&tg_dyn_sm, task, NULL, 0);
+	// The Java startup detour shares saved registers and stack state with
+	// sopath resolution. Do not start or resume a symbol override inside it.
+	if (pending_c && (pending_c->entry_stage == ENTRY_STAGE_MMAP_PENDING ||
+			  pending_c->entry_stage == ENTRY_STAGE_SETENV_PENDING))
+		return 0;
 	idx = find_avail_pending_c_idx(pending_c, sym_id);
 	if (idx == -1) {
 		// Should never happen, validated in userspace
@@ -412,6 +417,9 @@ FUNC_INLINE bool uprobe_dyn_pending(struct pt_regs *ctx, __u32 *sym_id)
 	pending_c = task_storage_get(&tg_dyn_sm, task, NULL, 0);
 	if (!pending_c)
 		return false;
+	if (pending_c->entry_stage == ENTRY_STAGE_MMAP_PENDING ||
+	    pending_c->entry_stage == ENTRY_STAGE_SETENV_PENDING)
+		return false;
 
 	idx = find_pending_idx(pending_c, -1);
 	if (idx == -1)
@@ -462,6 +470,10 @@ FUNC_INLINE int uprobe_dyn_entry_state_machine(struct pt_regs *ctx,
 		return 0;
 
 	if (pending_c->entry_stage == ENTRY_STAGE_NONE) {
+		// The same task storage is also used by sopath resolution. If a
+		// resolution is pending, leave the real entry point untouched.
+		if (find_pending_idx(pending_c, -1) != -1)
+			return 0;
 		base = find_library_base(task, libc);
 		if (!base || !mmap_offset || !setenv_offset) {
 			store_orig_regs(ctx, pending_c);
