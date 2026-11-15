@@ -29,7 +29,8 @@
 #define MAX_PENDING_CLASSES 65536
 #define MAX_SOURCE_CLAIMS 256
 #define MAX_SCOPE_FRAMES 64
-#define MAX_SCOPE_KEYS 16
+/* Must match the BPF frame key bound; overflow reports a scope error. */
+#define MAX_SCOPE_KEYS 4
 
 enum scope_transition {
 	TG_SCOPE_ENTER = 1,

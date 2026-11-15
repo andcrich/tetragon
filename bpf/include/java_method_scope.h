@@ -8,7 +8,8 @@
 #define JAVA_SCOPE_EXIT 2
 #define JAVA_SCOPE_ERROR 3
 #define JAVA_SCOPE_MAX_DEPTH 64
-#define JAVA_SCOPE_MAX_KEYS 16
+/* Keep per-task storage bounded; excess matching keys invalidate the scope. */
+#define JAVA_SCOPE_MAX_KEYS 4
 
 struct java_scope_frame {
 	__u64 loader_id;
