@@ -43,9 +43,9 @@ static long java_class_compare_chunk(__u32 index, void *data)
 	}
 	__u8 callback[JAVA_CLASS_COMPARE_CHUNK] = {};
 	__u8 submitted[JAVA_CLASS_COMPARE_CHUNK] = {};
-	if (bpf_probe_read_user(callback, count,
+	if (probe_read_user(callback, count,
 				(void *)(cmp->callback_addr + position)) ||
-	    bpf_probe_read_user(submitted, count,
+	    probe_read_user(submitted, count,
 				(void *)(cmp->submitted_addr + position))) {
 		cmp->mismatch = 1;
 		return 1;
@@ -166,7 +166,7 @@ int java_class_stage(struct pt_regs *ctx)
 		};
 		__u32 chunks =
 			(length - 1) / JAVA_CLASS_COMPARE_CHUNK + 1;
-		long checked = bpf_loop(chunks, java_class_compare_chunk,
+		long checked = loop(chunks, java_class_compare_chunk,
 				&comparison, 0);
 		value->callback_submitted_equal =
 			checked == chunks && !comparison.mismatch;
