@@ -1074,6 +1074,9 @@ static int safe_bytecode(const unsigned char *code, uint32_t len)
 				n = (uint32_t)size;
 			}
 		}
+		/* Only new, anewarray, checkcast and instanceof in the 0xbb-0xc1
+		 * range carry a two-byte operand. arraylength and athrow do not.
+		 */
 		if (op == 0x10 || op == 0x12 || op == 0x15 || op == 0x16 ||
 		    op == 0x17 || op == 0x18 || op == 0x19 || op == 0x36 ||
 		    op == 0x37 || op == 0x38 || op == 0x39 || op == 0x3a ||
@@ -1082,7 +1085,8 @@ static int safe_bytecode(const unsigned char *code, uint32_t len)
 		else if (op == 0x11 || op == 0x13 || op == 0x14 ||
 			 (op >= 0x99 && op <= 0xa8) || op == 0x84 ||
 			 (op >= 0xb2 && op <= 0xb8) ||
-			 (op >= 0xbb && op <= 0xc1) || op == 0xc6 || op == 0xc7)
+			 op == 0xbb || op == 0xbd || op == 0xc0 ||
+			 op == 0xc1 || op == 0xc6 || op == 0xc7)
 			n = 3;
 		else if (op == 0xb9 || op == 0xba)
 			n = 5;
