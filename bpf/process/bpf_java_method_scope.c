@@ -104,8 +104,10 @@ int java_method_scope(struct pt_regs *ctx)
 			invalidate_scope(state);
 			return 0;
 		}
-		/* Mask variable map-value offsets after validating their bounds. */
-		__u32 frame_index = (depth - 1) & (JAVA_SCOPE_MAX_DEPTH - 1);
+		/* Keep the mask in BPF even when C bounds checks imply it. */
+		__u32 frame_index = depth - 1;
+		asm volatile("" : "+r"(frame_index));
+		frame_index &= JAVA_SCOPE_MAX_DEPTH - 1;
 		struct java_scope_frame *frame = &state->frames[frame_index];
 		if (depth == state->depth + 1) {
 			frame->loader_id = loader_id;
@@ -120,7 +122,9 @@ int java_method_scope(struct pt_regs *ctx)
 		    frame->generation == generation &&
 		    frame->defining_tid == identity->defining_tid &&
 		    frame->keys < JAVA_SCOPE_MAX_KEYS) {
-			__u32 key_index = frame->keys & (JAVA_SCOPE_MAX_KEYS - 1);
+			__u32 key_index = frame->keys;
+			asm volatile("" : "+r"(key_index));
+			key_index &= JAVA_SCOPE_MAX_KEYS - 1;
 			frame->policy_keys[key_index] = key;
 			frame->keys++;
 			return 0;
@@ -133,9 +137,13 @@ int java_method_scope(struct pt_regs *ctx)
 		invalidate_scope(state);
 		return 0;
 	}
-	__u32 frame_index = (state->depth - 1) & (JAVA_SCOPE_MAX_DEPTH - 1);
+	__u32 frame_index = state->depth - 1;
+	asm volatile("" : "+r"(frame_index));
+	frame_index &= JAVA_SCOPE_MAX_DEPTH - 1;
 	struct java_scope_frame *frame = &state->frames[frame_index];
-	__u32 last_key_index = (frame->keys - 1) & (JAVA_SCOPE_MAX_KEYS - 1);
+	__u32 last_key_index = frame->keys - 1;
+	asm volatile("" : "+r"(last_key_index));
+	last_key_index &= JAVA_SCOPE_MAX_KEYS - 1;
 	if (frame->loader_id != loader_id || frame->generation != generation ||
 	    frame->defining_tid != identity->defining_tid ||
 	    !frame->keys || frame->keys > JAVA_SCOPE_MAX_KEYS ||
