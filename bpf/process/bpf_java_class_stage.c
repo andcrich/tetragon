@@ -79,10 +79,15 @@ int java_class_stage(struct pt_regs *ctx)
 		.generation = PT_REGS_PARM3(ctx),
 	};
 	__u32 stage = PT_REGS_PARM1(ctx);
-	__u32 load_kind = PT_REGS_PARM4(ctx);
+	/* The JVM reports a PID-namespace TID, while pid_tgid carries the host
+	 * TID. Bind both at the defining callback before ClassPrepare joins them.
+	 */
+	__u64 kind_and_ns_tid = PT_REGS_PARM4(ctx);
+	__u32 load_kind = (__u32)kind_and_ns_tid;
+	__u32 ns_tid = (__u32)(kind_and_ns_tid >> 32);
 	__u64 bytes = PT_REGS_PARM5(ctx);
 	__u32 length = PT_REGS_PARM6(ctx);
-	if (!key.generation || !bytes || !length ||
+	if (!key.generation || !ns_tid || !bytes || !length ||
 	    length > JAVA_CLASS_STAGE_MAX_BYTES ||
 	    (load_kind != 1 && load_kind != 2))
 		return 0;
@@ -132,6 +137,7 @@ int java_class_stage(struct pt_regs *ctx)
 		}
 		struct java_class_identity_record new_identity = {
 			.defining_tid = key.tid,
+			.defining_ns_tid = ns_tid,
 		};
 		if (map_update_elem(&jclass_identity, &identity_key,
 				    &new_identity, BPF_NOEXIST)) {
@@ -151,7 +157,18 @@ int java_class_stage(struct pt_regs *ctx)
 		map_lookup_elem(&jclass_stage, &key);
 	if (!value)
 		return 0;
-	if (value->stage != JAVA_CLASS_STAGE_CALLBACK ||
+	struct java_class_identity_key identity_key = {
+		.tgid = tgid,
+		.exec_ktime = key.exec_ktime,
+		.loader_id = key.loader_id,
+		.generation = key.generation,
+	};
+	struct java_class_identity_record *identity =
+		map_lookup_elem(&jclass_identity, &identity_key);
+	if (!identity || identity->invalid ||
+	    identity->defining_tid != key.tid ||
+	    identity->defining_ns_tid != ns_tid ||
+	    value->stage != JAVA_CLASS_STAGE_CALLBACK ||
 	    value->load_kind != load_kind) {
 		value->invalid = 1;
 		return 0;
@@ -195,15 +212,13 @@ int java_class_published(struct pt_regs *ctx)
 
 	struct java_class_stage_key key = {
 		.tgid = tgid,
-		.tid = PT_REGS_PARM3(ctx),
 		.exec_ktime = exec->key.ktime,
 		.loader_id = PT_REGS_PARM1(ctx),
 		.generation = PT_REGS_PARM2(ctx),
 	};
-	if (!key.tid || !key.generation)
+	__u32 ns_tid = PT_REGS_PARM3(ctx);
+	if (!ns_tid || !key.generation)
 		return 0;
-	struct java_class_stage_record *value =
-		map_lookup_elem(&jclass_stage, &key);
 	struct java_class_identity_key identity_key = {
 		.tgid = tgid,
 		.exec_ktime = key.exec_ktime,
@@ -212,9 +227,13 @@ int java_class_published(struct pt_regs *ctx)
 	};
 	struct java_class_identity_record *identity =
 		map_lookup_elem(&jclass_identity, &identity_key);
+	if (!identity || identity->invalid || identity->published ||
+	    !identity->defining_tid || identity->defining_ns_tid != ns_tid)
+		return 0;
+	key.tid = identity->defining_tid;
+	struct java_class_stage_record *value =
+		map_lookup_elem(&jclass_stage, &key);
 	if (!value || value->invalid ||
-	    !identity || identity->invalid || identity->published ||
-	    identity->defining_tid != key.tid ||
 	    value->stage != JAVA_CLASS_STAGE_SUBMITTED ||
 	    !value->callback_addr || !value->submitted_addr ||
 	    !value->callback_len || !value->submitted_len)

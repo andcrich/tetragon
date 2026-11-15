@@ -56,7 +56,8 @@ struct java_class_identity_key {
 };
 
 struct java_class_identity_record {
-	__u32 defining_tid;
+	__u32 defining_tid; /* host TID witnessed at ClassFileLoadHook */
+	__u32 defining_ns_tid; /* JVM-visible TID from the same callback */
 	__u8 published;
 	__u8 invalid;
 	__u16 reserved;

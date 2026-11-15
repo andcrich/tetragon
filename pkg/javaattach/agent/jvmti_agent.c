@@ -136,12 +136,12 @@ void tg_java_scope_transition(uint32_t operation, uint64_t key,
 __attribute__((noinline, used, visibility("default")))
 void tg_java_class_bytes_transition(uint32_t stage, uint64_t loader_id,
 				    uint64_t generation,
-				    uint32_t load_kind,
+				    uint64_t kind_and_ns_tid,
 				    const unsigned char *bytes,
 				    uint32_t len)
 {
 	__asm__ __volatile__("" : : "r"(stage), "r"(loader_id),
-			     "r"(generation), "r"(load_kind), "r"(bytes),
+		     "r"(generation), "r"(kind_and_ns_tid), "r"(bytes),
 			     "r"(len) : "memory");
 }
 
@@ -716,12 +716,9 @@ static void queue_source_claim(JNIEnv *jni, uint64_t loader_id,
  * Ambiguous candidates are all discarded, never promoted by name alone.
  */
 static void remember_pending_class(uint64_t loader_id, uint64_t generation,
-				   const char *name)
+				   const char *name, uint32_t defining_tid)
 {
-	if (!name || strlen(name) > MAX_CLASS_NAME)
-		return;
-	long tid = syscall(SYS_gettid);
-	if (tid <= 0 || (unsigned long)tid > UINT32_MAX)
+	if (!name || !defining_tid || strlen(name) > MAX_CLASS_NAME)
 		return;
 	pending_class *entry = calloc(1, sizeof(*entry));
 	if (entry)
@@ -733,7 +730,7 @@ static void remember_pending_class(uint64_t loader_id, uint64_t generation,
 	}
 	entry->loader_id = loader_id;
 	entry->generation = generation;
-	entry->defining_tid = (uint32_t)tid;
+	entry->defining_tid = defining_tid;
 	pthread_mutex_lock(&g_pending_class_lock);
 	if (g_pending_class_count == MAX_PENDING_CLASSES) {
 		pthread_mutex_unlock(&g_pending_class_lock);
@@ -2094,14 +2091,20 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	if (g_next_generation == 0)
 		goto unlock;
 	uint64_t generation = g_next_generation++;
+	long tid = syscall(SYS_gettid);
+	if (tid <= 0 || (unsigned long)tid > UINT32_MAX)
+		goto unlock;
 	uint16_t load_kind = redefining ? TG_CLASS_LOAD_EXISTING
 					: TG_CLASS_LOAD_INITIAL;
+	uint64_t kind_and_ns_tid = ((uint64_t)(uint32_t)tid << 32) |
+				   load_kind;
 	emit_class_def(loader_id, generation, load_kind, name, (uint32_t)len);
 	queue_source_claim(jni, loader_id, generation, loader, domain);
 	if (load_kind == TG_CLASS_LOAD_INITIAL)
-		remember_pending_class(loader_id, generation, name);
+		remember_pending_class(loader_id, generation, name,
+				       (uint32_t)tid);
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_CALLBACK, loader_id,
-				       generation, load_kind, bytes,
+				       generation, kind_and_ns_tid, bytes,
 				       (uint32_t)len);
 	/* Hidden definitions and classes excluded from method instrumentation
 	 * still need unproven byte transitions for source correlation. Excluding
@@ -2109,7 +2112,8 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	 */
 	if (!name || excluded_class(name)) {
 		tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED,
-					       loader_id, generation, load_kind,
+					       loader_id, generation,
+					       kind_and_ns_tid,
 					       bytes, (uint32_t)len);
 		goto unlock;
 	}
@@ -2128,7 +2132,7 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 		submitted_len = (uint32_t)transformed_len;
 	}
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED, loader_id,
-				       generation, load_kind, submitted,
+				       generation, kind_and_ns_tid, submitted,
 				       submitted_len);
 	free(transformed);
 unlock:
