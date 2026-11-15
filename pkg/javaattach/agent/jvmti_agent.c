@@ -115,6 +115,7 @@ static uint64_t g_next_generation = 1;
 static _Thread_local scope_frame g_scope_frames[MAX_SCOPE_FRAMES];
 static _Thread_local uint32_t g_scope_depth;
 static int g_startup_initializing;
+static int g_trace_transforms;
 
 /* The kernel probe observes this call synchronously on the current JVM task.
  * Loader and generation identify the method's class callback without waiting
@@ -2128,6 +2129,7 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	uint32_t submitted_len = (uint32_t)len;
 	int rc = transform_class(name, loader_id, generation, load_kind, bytes,
 				 (size_t)len, &transformed, &transformed_len);
+	int applied = 0;
 	if (rc == 1 && transformed_len <= INT32_MAX &&
 	    (*jvmti)->Allocate(jvmti, (jlong)transformed_len, new_bytes) ==
 		JVMTI_ERROR_NONE) {
@@ -2135,7 +2137,14 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 		*new_len = (jint)transformed_len;
 		submitted = *new_bytes;
 		submitted_len = (uint32_t)transformed_len;
+		applied = 1;
 	}
+	if (g_trace_transforms)
+		fprintf(stderr,
+			"tetragon-jvmti: transform class=%s loader=%llu "
+			"generation=%llu rc=%d applied=%d\n",
+			name, (unsigned long long)loader_id,
+			(unsigned long long)generation, rc, applied);
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED, loader_id,
 				       generation, kind_and_ns_tid, submitted,
 				       submitted_len);
@@ -2484,6 +2493,7 @@ static void JNICALL startup_vm_init(jvmtiEnv *jvmti, JNIEnv *jni,
 
 static jint initialize_agent(JavaVM *vm, char *options, int startup)
 {
+	g_trace_transforms = getenv("TETRAGON_JVMTI_TRACE_TRANSFORMS") != NULL;
 	if (!options || !options[0]) {
 		fprintf(stderr, "tetragon-jvmti: no socket option\n");
 		return JNI_ERR;
