@@ -85,6 +85,15 @@ func (r *Ring) Dropped() (entries, definitions uint64) {
 		atomic.LoadUint64((*uint64)(unsafe.Pointer(&r.data[ringOffDroppedDefs])))
 }
 
+// DroppedSourceClaims counts source records that could not be reported. A
+// missing claim must remain untrusted; callers may use this as a diagnostic.
+func (r *Ring) DroppedSourceClaims() uint64 {
+	if r == nil || r.data == nil {
+		return 0
+	}
+	return atomic.LoadUint64((*uint64)(unsafe.Pointer(&r.data[ringOffDroppedSources])))
+}
+
 // Drain consumes every currently committed record. The callback must not
 // retain the record bytes because the producer may immediately reuse them.
 func (r *Ring) Drain(callback func(Record) error) error {

@@ -51,6 +51,9 @@ struct {
 
 #include "generic_maps.h"
 #include "generic_calls.h"
+#ifdef GENERIC_JVMTI_TRUST
+#include "java_jvmti_trust.h"
+#endif
 
 #define MAIN "lsm/generic_lsm_core"
 
@@ -113,6 +116,14 @@ generic_lsm_filter_arg_2(void *ctx)
 __attribute__((section("lsm"), used)) int
 generic_lsm_actions(void *ctx)
 {
+#ifdef GENERIC_JVMTI_TRUST
+	#ifdef GENERIC_JVMTI_EXEC
+	if (!java_jvmti_exec_matches())
+	#else
+	if (!java_jvmti_operation_matches())
+	#endif
+		return 0;
+#endif
 	bool postit = generic_actions(ctx, (struct bpf_map_def *)&lsm_calls);
 
 	struct msg_generic_kprobe *e;

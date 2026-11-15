@@ -194,12 +194,25 @@ type JavaTrust struct {
 	// LowerTrust specifies operations restricted for lower-trust code.
 	// +kubebuilder:validation:Optional
 	LowerTrust JavaRestrictions `json:"lowerTrust,omitempty"`
+	// TrustedArtifacts names startup JARs that may become higher trust only
+	// after exact JVMTI system-loader identity and read-only mount validation.
+	// A CodeSource URL or this path alone never grants higher trust.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxItems=32
+	TrustedArtifacts []JavaTrustedArtifact `json:"trustedArtifacts,omitempty"`
+}
+
+type JavaTrustedArtifact struct {
+	// Path is an absolute path inside the target JVM's mount namespace.
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
 }
 
 // JavaRestrictions describes lower-trust operation restrictions.
 type JavaRestrictions struct {
 	// Action selects LogOnly, Deny, or TerminateJVM for restricted operations.
-	// Backend enforcement is not yet integrated.
+	// Exec does not support TerminateJVM until originating-JVM signal routing
+	// is verified.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Enum=LogOnly;Deny;TerminateJVM
 	Action string `json:"action,omitempty"`

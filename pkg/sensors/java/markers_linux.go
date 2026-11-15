@@ -57,12 +57,36 @@ func javaMarkerPrograms(policy tracingpolicy.TracingPolicy) ([]*program.Program,
 	return progs, maps, nil
 }
 
+// javaTrustForkPrograms carries lower-trust Java execution identity across a
+// fork before the child reaches bprm_check_security. The task start time and
+// policy-scoped map prevent PID reuse and policy unload from retaining tags.
+func javaTrustForkPrograms(policy tracingpolicy.TracingPolicy) []*program.Program {
+	object := filepath.Join(option.Config.HubbleLib, "bpf_java_trust_fork_v61.o")
+	var progs []*program.Program
+	for _, hook := range []struct{ section, name string }{
+		{"tp_btf/sched_process_fork", "java_trust_fork"},
+		{"tp_btf/sched_process_exit", "java_trust_exit"},
+	} {
+		progs = append(progs, program.Builder(
+			object, hook.name, hook.section, hook.name,
+			"java_trust_trace",
+		).SetPolicy(policy.TpName()))
+	}
+	return progs
+}
+
 type javaMarkerProbe struct{}
+type javaTrustTraceProbe struct{}
 
 func init() {
 	sensors.RegisterProbeType("java_marker", javaMarkerProbe{})
+	sensors.RegisterProbeType("java_trust_trace", javaTrustTraceProbe{})
 }
 
 func (javaMarkerProbe) LoadProbe(args sensors.LoadProbeArgs) error {
 	return program.LoadUprobeProgram(args.BPFDir, args.Load, args.Maps, args.Verbose)
+}
+
+func (javaTrustTraceProbe) LoadProbe(args sensors.LoadProbeArgs) error {
+	return program.LoadTracingProgram(args.BPFDir, args.Load, args.Maps, args.Verbose)
 }

@@ -20,12 +20,14 @@ import (
 	grpctracing "github.com/cilium/tetragon/pkg/grpc/tracing"
 	"github.com/cilium/tetragon/pkg/javaagent"
 	"github.com/cilium/tetragon/pkg/javaattach"
+	api "github.com/cilium/tetragon/pkg/k8s/apis/cilium.io/v1alpha1"
 	"github.com/cilium/tetragon/pkg/logger"
 	"github.com/cilium/tetragon/pkg/observer"
 	"github.com/cilium/tetragon/pkg/option"
 	"github.com/cilium/tetragon/pkg/policyfilter"
 	"github.com/cilium/tetragon/pkg/sensors"
 	"github.com/cilium/tetragon/pkg/sensors/program"
+	"github.com/cilium/tetragon/pkg/sensors/tracing"
 	"github.com/cilium/tetragon/pkg/tracingpolicy"
 )
 
@@ -46,17 +48,20 @@ type processIdentity struct {
 
 type javaSensor struct {
 	*sensors.Sensor
-	mu           sync.Mutex
-	policy       javaagent.Policy
-	agentPath    string
-	agentEnabled bool
-	executables  map[string]struct{}
-	argsContain  []string
-	active       map[int]processIdentity
-	startup      map[int]uint64
-	lastAttempt  map[int]time.Time
-	stop         chan struct{}
-	done         chan struct{}
+	mu             sync.Mutex
+	policy         javaagent.Policy
+	agentPath      string
+	agentEnabled   bool
+	executables    map[string]struct{}
+	argsContain    []string
+	active         map[int]processIdentity
+	startup        map[int]uint64
+	lastAttempt    map[int]time.Time
+	trustArtifacts []string
+	trustTargets   *program.Map
+	trustClasses   *program.Map
+	stop           chan struct{}
+	done           chan struct{}
 }
 
 var (
@@ -213,11 +218,22 @@ func (policyHandler) PolicyHandler(
 			"Java class patches are not supported by the JVMTI method monitoring agent",
 		)
 	}
+	var trustHooks []api.LsmHookSpec
 	if spec.Trust != nil {
 		if err := validateTrustRestrictions(spec.Trust.LowerTrust); err != nil {
 			return nil, err
 		}
-		return nil, errors.New("Java lower-trust backend is not integrated")
+		if err := validateTrustedArtifacts(spec.Trust.TrustedArtifacts); err != nil {
+			return nil, err
+		}
+		var err error
+		trustHooks, err = CompileTrustLSMHooks(spec.Trust.LowerTrust)
+		if err != nil {
+			return nil, err
+		}
+		if len(trustHooks) == 0 || len(spec.Trust.TrustedArtifacts) == 0 {
+			return nil, errors.New("Java trust requires operations and at least one approved startup artifact")
+		}
 	}
 	executables := make(map[string]struct{})
 	if spec.Targets != nil {
@@ -233,10 +249,10 @@ func (policyHandler) PolicyHandler(
 			}
 		}
 	}
-	if len(spec.Hooks) == 0 {
+	if len(spec.Hooks) == 0 && spec.Trust == nil {
 		return nil, errors.New("Java policy needs a method hook until agent-backed provenance controls are available")
 	}
-	agentEnabled := len(spec.Hooks) != 0
+	agentEnabled := len(spec.Hooks) != 0 || spec.Trust != nil
 	agentPath := ""
 	if agentEnabled {
 		shared, err := samePIDNamespace("/proc", option.Config.ProcFS)
@@ -288,6 +304,12 @@ func (policyHandler) PolicyHandler(
 			Tags:    append([]string(nil), hook.Tags...),
 		}
 	}
+	if spec.Trust != nil {
+		agentPolicy.Hooks = append(agentPolicy.Hooks, javaagent.Hook{
+			PolicyID: agentPolicy.ID, HookID: uint32(len(spec.Hooks)),
+			Kind: javaagent.HookScopeAll,
+		})
+	}
 	args := []string(nil)
 	if spec.Targets != nil {
 		args = append(args, spec.Targets.ProcessArgsContains...)
@@ -307,23 +329,64 @@ func (policyHandler) PolicyHandler(
 			return nil, err
 		}
 	}
+	var lsmDestroy func() error
+	var trustTargets, trustClasses *program.Map
+	var trustArtifacts []string
+	if spec.Trust != nil {
+		lsm, cores, err := tracing.BuildJavaTrustLSMSensor(policy, filterID, trustHooks)
+		if err != nil {
+			return nil, err
+		}
+		lsmDestroy = lsm.DestroyHook
+		shared := append([]*program.Program(nil), cores...)
+		var execCores []*program.Program
+		for _, core := range cores {
+			if core.Attach == "bprm_check_security" {
+				execCores = append(execCores, core)
+			}
+		}
+		if len(execCores) != 0 {
+			forkProgs := javaTrustForkPrograms(policy)
+			progs = append(progs, forkProgs...)
+			shared = append(shared, forkProgs...)
+			maps = append(maps, program.MapBuilderPolicy("jtrust_children",
+				append(execCores, forkProgs...)...))
+		}
+		for i, m := range maps {
+			if m.Name == "java_scopes" {
+				maps[i] = program.MapBuilderPolicy("java_scopes", append([]*program.Program{progs[2]}, shared...)...)
+			}
+		}
+		trustTargets = program.MapBuilderPolicy("jtrust_targets", shared...)
+		trustClasses = program.MapBuilderPolicy("jtrust_classes", shared...)
+		maps = append(maps, lsm.Maps...)
+		maps = append(maps, trustTargets, trustClasses)
+		progs = append(progs, lsm.Progs...)
+		for _, artifact := range spec.Trust.TrustedArtifacts {
+			trustArtifacts = append(trustArtifacts, artifact.Path)
+		}
+	}
 	bpfSensor := &sensors.Sensor{
-		Name:      sensorName + ":" + policy.TpName(),
-		Policy:    policy.TpName(),
-		Namespace: policy.TpNamespace(),
-		Progs:     progs,
-		Maps:      maps,
+		Name:        sensorName + ":" + policy.TpName(),
+		Policy:      policy.TpName(),
+		Namespace:   policy.TpNamespace(),
+		Progs:       progs,
+		Maps:        maps,
+		DestroyHook: lsmDestroy,
 	}
 	return &javaSensor{
-		Sensor:       bpfSensor,
-		policy:       agentPolicy,
-		agentPath:    agentPath,
-		agentEnabled: agentEnabled,
-		executables:  executables,
-		argsContain:  args,
-		active:       make(map[int]processIdentity),
-		startup:      make(map[int]uint64),
-		lastAttempt:  make(map[int]time.Time),
+		Sensor:         bpfSensor,
+		policy:         agentPolicy,
+		agentPath:      agentPath,
+		agentEnabled:   agentEnabled,
+		executables:    executables,
+		argsContain:    args,
+		active:         make(map[int]processIdentity),
+		startup:        make(map[int]uint64),
+		lastAttempt:    make(map[int]time.Time),
+		trustArtifacts: trustArtifacts,
+		trustTargets:   trustTargets,
+		trustClasses:   trustClasses,
 	}, nil
 }
 
@@ -388,6 +451,18 @@ func (s *javaSensor) Load(bpfDir string) error {
 				s.mu.Unlock()
 			}
 			return fmt.Errorf("load Java startup probes: %w", err)
+		}
+	}
+	if s.trustTargets != nil {
+		if s.trustTargets.MapHandle == nil || s.trustClasses == nil ||
+			s.trustClasses.MapHandle == nil {
+			_ = s.Sensor.Unload(true)
+			return errors.New("Java trust maps were not loaded")
+		}
+		s.policy.Trust = &javaagent.TrustBackend{
+			Targets:          s.trustTargets.MapHandle,
+			Classes:          s.trustClasses.MapHandle,
+			TrustedArtifacts: append([]string(nil), s.trustArtifacts...),
 		}
 	}
 	if !s.agentEnabled {
@@ -623,15 +698,23 @@ func (s *javaSensor) unload(removePolicy func(uint32) error) error {
 }
 
 func (s *javaSensor) Destroy(unpin bool) error {
+	s.mu.Lock()
+	if s.Destroyed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+	var err error
 	if s.Loaded {
-		if err := s.Unload(unpin); err != nil {
-			return err
-		}
+		err = s.Unload(unpin)
+	}
+	if s.Sensor.DestroyHook != nil {
+		err = errors.Join(err, s.Sensor.DestroyHook())
 	}
 	s.mu.Lock()
 	s.Destroyed = true
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func matchingProcesses(

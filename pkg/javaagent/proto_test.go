@@ -238,3 +238,31 @@ func TestClassPublicationRequiresExactInitialDefinition(t *testing.T) {
 	binary.LittleEndian.PutUint32(publication[16:20], 0)
 	require.ErrorContains(t, c.classPublished(publication), "thread")
 }
+
+func TestClassSourceClaimCannotPromoteTrust(t *testing.T) {
+	c := &session{pid: 123, startTicks: 456,
+		classes: map[uint64]classDefinition{9: {
+			evidence: ClassEvidence{Identity: DefinitionIdentity{
+				PID: 123, StartTicks: 456, LoaderID: 7, Generation: 9,
+			}, LoadKind: ClassLoadInitial},
+		}}}
+	url := "file:/opt/app/trusted.jar"
+	record := make([]byte, 24+len(url)+(RecAlign-(24+len(url))%RecAlign)%RecAlign)
+	binary.LittleEndian.PutUint64(record[:8], 7)
+	binary.LittleEndian.PutUint64(record[8:16], 9)
+	binary.LittleEndian.PutUint16(record[16:18], ClassSourceURL)
+	binary.LittleEndian.PutUint16(record[18:20], uint16(len(url)))
+	record[20] = ClassLoaderSystem
+	copy(record[24:], url)
+	require.NoError(t, c.classSource(record))
+	require.Equal(t, url, c.classes[9].evidence.SourceURL)
+	require.Equal(t, uint8(ClassLoaderSystem), c.classes[9].evidence.SourceLoaderKind)
+	require.Equal(t, TrustUnknown, ClassifyClass(c.classes[9].evidence).Trust)
+	require.ErrorContains(t, c.classSource(record), "duplicate")
+	wrong := append([]byte(nil), record...)
+	binary.LittleEndian.PutUint64(wrong[:8], 8)
+	require.ErrorContains(t, c.classSource(wrong), "unmatched")
+	invalid := append([]byte(nil), record...)
+	binary.LittleEndian.PutUint16(invalid[16:18], ClassSourceNullDomain)
+	require.ErrorContains(t, c.classSource(invalid), "invalid")
+}

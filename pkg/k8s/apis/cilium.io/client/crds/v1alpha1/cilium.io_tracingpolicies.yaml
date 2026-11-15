@@ -1685,11 +1685,11 @@ spec:
                 - message: The hostSelector should be either null or {}.
                   rule: '!has(self.matchLabels) && !has(self.matchExpressions)'
               java:
-                description: Java runtime method monitoring, class patching, and lower-trust restrictions for HotSpot JVMs. Lower-trust backend enforcement is not yet integrated.
+                description: Java runtime method monitoring and bounded startup lower-trust restrictions for HotSpot JVMs. Class patching and general enforcement remain separate capabilities.
                 properties:
                   trust:
                     description: Lower-trust operation restrictions, independent
-                      of class or method names. Backend enforcement is not yet integrated.
+                      of class or method names, for the bounded JVMTI startup profile.
                     properties:
                       lowerTrust:
                         properties:
@@ -1731,6 +1731,18 @@ spec:
                             maxItems: 64
                             type: array
                         type: object
+                      trustedArtifacts:
+                        description: Startup artifact paths inside the target JVM mount namespace. A listed path alone does not grant higher trust.
+                        items:
+                          properties:
+                            path:
+                              minLength: 1
+                              type: string
+                          required:
+                          - path
+                          type: object
+                        maxItems: 32
+                        type: array
                     type: object
                   hooks:
                     description: A list of hooks selecting Java methods to monitor.

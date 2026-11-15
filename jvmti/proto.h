@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define TG_PROTO_VERSION 3
+#define TG_PROTO_VERSION 4
 
 /*
  * Control channel
@@ -85,7 +85,7 @@ struct tg_msg_hdr {
  */
 
 #define TG_RING_MAGIC 0x4a56544d /* "MTVJ" in little endian */
-#define TG_RING_VERSION 3
+#define TG_RING_VERSION 4
 #define TG_RING_HDR_SIZE 4096
 
 struct tg_ring_hdr {
@@ -101,6 +101,7 @@ struct tg_ring_hdr {
 	uint64_t dropped_defs; /* offset 200, dropped CLASS_DEF or METHOD_DEF records */
 	uint32_t notify; /* offset 208, futex word */
 	uint32_t consumer_waiting; /* offset 212 */
+	uint64_t dropped_source_claims; /* offset 216, lost CLASS_SOURCE_CLAIM records */
 };
 
 /* record header, records are 8 bytes aligned */
@@ -119,6 +120,22 @@ struct tg_rec_hdr {
  */
 #define TG_CLASS_BYTES_CALLBACK 1
 #define TG_CLASS_BYTES_SUBMITTED 2
+
+/* ProtectionDomain CodeSource is a Java supplied claim, never evidence of
+ * byte provenance or trust. UNAVAILABLE includes lookup errors, queue
+ * overflow, and URLs exceeding TG_CLASS_SOURCE_URL_MAX bytes.
+ */
+#define TG_CLASS_SOURCE_URL_MAX 4096
+#define TG_CLASS_SOURCE_URL 1
+#define TG_CLASS_SOURCE_NULL_DOMAIN 2
+#define TG_CLASS_SOURCE_NO_CODE_SOURCE 3
+#define TG_CLASS_SOURCE_UNAVAILABLE 4
+
+/* Loader identity observed by the JVM callback, never a trust grant. */
+#define TG_CLASS_LOADER_UNKNOWN 0
+#define TG_CLASS_LOADER_BOOTSTRAP 1
+#define TG_CLASS_LOADER_SYSTEM 2
+#define TG_CLASS_LOADER_OTHER 3
 
 enum {
 	TG_REC_PAD = 1,
@@ -144,6 +161,14 @@ enum {
 	 * This still does not prove the source or final bytes.
 	 */
 	TG_REC_CLASS_PUBLISHED = 5,
+	/*
+	 * u64 loader_id, u64 generation, u16 source_kind, u16 url_len,
+	 * u8 loader_kind, u8[3] reserved (zero), url_len UTF-8 URL bytes,
+	 * 8-byte padding. loader_kind is TG_CLASS_LOADER_*.
+	 * source_kind is TG_CLASS_SOURCE_*. URL bytes exist only for URL.
+	 * A missing record or a changed dropped_source_claims counter is unknown.
+	 */
+	TG_REC_CLASS_SOURCE_CLAIM = 6,
 };
 
 struct tg_rec_method_def {

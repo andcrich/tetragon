@@ -14,7 +14,7 @@ import (
 // in sync). All integers are little-endian, strings are encoded as u16
 // length followed by the bytes.
 
-const ProtoVersion = 3
+const ProtoVersion = 4
 
 // Control channel messages.
 const (
@@ -193,7 +193,7 @@ const (
 // Data ring layout.
 const (
 	RingMagic   = 0x4a56544d
-	RingVersion = 3
+	RingVersion = 4
 	RingHdrSize = 4096
 
 	ringOffMagic           = 0
@@ -205,6 +205,7 @@ const (
 	ringOffDroppedDefs     = 200
 	ringOffNotify          = 208
 	ringOffConsumerWaiting = 212
+	ringOffDroppedSources  = 216
 )
 
 // Ring records.
@@ -217,10 +218,27 @@ const (
 	RecMethodEntry    = 3
 	RecClassDef       = 4
 	RecClassPublished = 5
+	RecClassSource    = 6
 	ClassLoadInitial  = 1
 	ClassLoadExisting = 2
 
 	recMethodDefSize   = RecHdrSize + 40 // fixed part, strings follow
 	recMethodEntrySize = RecHdrSize + 24
 	recClassDefSize    = RecHdrSize + 24
+)
+
+// ClassSource records report the JVM's source claim for one definition.
+// A URL is metadata and cannot establish higher trust by itself.
+const (
+	ClassSourceURL uint16 = iota + 1
+	ClassSourceNullDomain
+	ClassSourceNoCodeSource
+	ClassSourceUnavailable
+)
+
+const (
+	ClassLoaderUnknown uint8 = iota
+	ClassLoaderBootstrap
+	ClassLoaderSystem
+	ClassLoaderOther
 )

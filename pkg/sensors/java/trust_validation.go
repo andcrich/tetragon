@@ -54,3 +54,23 @@ func validateTrustRestrictions(r api.JavaRestrictions) error {
 	}
 	return nil
 }
+
+func validateTrustedArtifacts(artifacts []api.JavaTrustedArtifact) error {
+	if len(artifacts) > 32 {
+		return fmt.Errorf("Java trust has more than 32 trusted artifacts")
+	}
+	seen := make(map[string]struct{}, len(artifacts))
+	for i, artifact := range artifacts {
+		if !strings.HasPrefix(artifact.Path, "/") ||
+			path.Clean(artifact.Path) != artifact.Path ||
+			strings.ContainsRune(artifact.Path, '\x00') ||
+			len("file:")+len(artifact.Path) > 4096 {
+			return fmt.Errorf("Java trustedArtifacts[%d].path must be absolute and canonical", i)
+		}
+		if _, exists := seen[artifact.Path]; exists {
+			return fmt.Errorf("Java trustedArtifacts[%d].path is duplicated", i)
+		}
+		seen[artifact.Path] = struct{}{}
+	}
+	return nil
+}

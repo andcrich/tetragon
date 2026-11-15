@@ -105,6 +105,8 @@ PROCESS += bpf_generic_kprobe_v61.o bpf_generic_retkprobe_v61.o \
 # lsm
 PROCESS += bpf_generic_lsm_core_v61.o bpf_generic_lsm_output_v61.o \
 	   bpf_generic_lsm_ima_file_v61.o bpf_generic_lsm_ima_bprm_v61.o
+PROCESS += bpf_java_trust_lsm_v61.o
+PROCESS += bpf_java_trust_exec_lsm_v61.o bpf_java_trust_fork_v61.o
 
 
 # execve_map update
@@ -200,6 +202,10 @@ $(DEPSDIR)bpf_java_start_v61.d: $(PROCESSDIR)bpf_java_start.c
 $(DEPSDIR)bpf_java_class_stage_v61.d: $(PROCESSDIR)bpf_java_class_stage.c
 
 $(DEPSDIR)bpf_java_method_scope_v61.d: $(PROCESSDIR)bpf_java_method_scope.c
+
+$(DEPSDIR)bpf_java_trust_lsm_v61.d: $(PROCESSDIR)bpf_java_trust_lsm.c
+$(DEPSDIR)bpf_java_trust_exec_lsm_v61.d: $(PROCESSDIR)bpf_java_trust_exec_lsm.c
+$(DEPSDIR)bpf_java_trust_fork_v61.d: $(PROCESSDIR)bpf_java_trust_fork.c
 endif
 
 # Object build rule for VARIANT objects

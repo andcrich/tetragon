@@ -45,6 +45,7 @@ type Policy struct {
 	Meta         map[uint32]HookMetadata
 	Executables  []string
 	ArgsContains []string
+	Trust        *TrustBackend
 }
 
 type HookMetadata struct {
@@ -73,17 +74,20 @@ type processKey struct {
 }
 
 type session struct {
-	server     *Server
-	conn       *net.UnixConn
-	pid        uint32
-	startTicks uint64
-	execKtime  uint64
-	ring       *Ring
-	mu         sync.Mutex
-	seq        uint32
-	methods    map[uint64]methodDefinition
-	classes    map[uint64]classDefinition // definition generation -> unproven evidence
-	applied    map[uint32]bool
+	server      *Server
+	conn        *net.UnixConn
+	pid         uint32
+	startTicks  uint64
+	execKtime   uint64
+	startup     bool
+	ring        *Ring
+	mu          sync.Mutex
+	seq         uint32
+	methods     map[uint64]methodDefinition
+	classes     map[uint64]classDefinition // definition generation -> unproven evidence
+	applied     map[uint32]bool
+	trust       map[uint32]*trustBinding
+	trustPoison bool
 }
 
 const maxClassDefinitions = 65536
@@ -169,6 +173,14 @@ func (s *Server) AllowProcess(policyID, pid uint32, startTicks uint64) error {
 			break
 		}
 	}
+	if attached != nil && havePolicy && policy.Trust != nil {
+		delete(s.authorized[pid], policyID)
+		if len(s.authorized[pid]) == 0 {
+			delete(s.authorized, pid)
+		}
+		s.mu.Unlock()
+		return errors.New("Java trust policy requires enrollment before a new JVM starts")
+	}
 	s.mu.Unlock()
 	if attached != nil && havePolicy {
 		return attached.apply(policy)
@@ -206,6 +218,14 @@ func (s *Server) SetPolicy(policy Policy) error {
 	if current, ok := s.policies[policy.ID]; ok && current.Name != policy.Name {
 		s.mu.Unlock()
 		return fmt.Errorf("Java policy ID collision between %q and %q", current.Name, policy.Name)
+	}
+	if policy.Trust != nil {
+		for c := range s.sessions {
+			if s.authorized[c.pid][policy.ID] == c.startTicks {
+				s.mu.Unlock()
+				return errors.New("Java trust policy cannot be added to an attached JVM")
+			}
+		}
 	}
 	s.policies[policy.ID] = policy
 	sessions := make([]*session, 0, len(s.sessions))
@@ -369,6 +389,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 		pid:        uint32(pid),
 		startTicks: startTicks,
 		execKtime:  processExecKtime(uint32(pid)),
+		startup:    startup,
 		ring:       ring,
 		methods:    make(map[uint64]methodDefinition),
 		classes:    make(map[uint64]classDefinition),
@@ -392,12 +413,24 @@ func (s *Server) handle(conn *net.UnixConn) {
 		return
 	}
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.sessions, c); s.mu.Unlock(); _ = ring.Close() }()
+	defer func() {
+		c.demoteTrust()
+		s.mu.Lock()
+		delete(s.sessions, c)
+		s.mu.Unlock()
+		_ = ring.Close()
+	}()
 	if err := c.sendRing(); err != nil {
 		return
 	}
 	for _, p := range policies {
 		if err := c.apply(p); err != nil {
+			return
+		}
+	}
+	for _, p := range policies {
+		if err := c.prepareTrust(p); err != nil {
+			logger.GetLogger().Error("Java trust startup enrollment failed", "pid", c.pid, "error", err)
 			return
 		}
 	}
@@ -619,13 +652,15 @@ func (c *session) apply(p Policy) error {
 
 func (c *session) remove(id uint32) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	var p [4]byte
 	binary.LittleEndian.PutUint32(p[:], id)
 	if err := c.commandLocked(MsgPolicyRemove, p[:]); err != nil {
+		c.mu.Unlock()
 		return err
 	}
 	delete(c.applied, id)
+	c.mu.Unlock()
+	c.removeTrust(id)
 	return nil
 }
 
@@ -633,6 +668,10 @@ func (c *session) drain(ctx context.Context) error {
 	for {
 		if c.peerClosed() {
 			return nil
+		}
+		_, droppedDefinitions := c.ring.Dropped()
+		if droppedDefinitions != 0 {
+			c.poisonTrust()
 		}
 		select {
 		case <-ctx.Done():
@@ -645,6 +684,8 @@ func (c *session) drain(ctx context.Context) error {
 				return c.classDef(rec.Data)
 			case RecClassPublished:
 				return c.classPublished(rec.Data)
+			case RecClassSource:
+				return c.classSource(rec.Data)
 			case RecMethodDef:
 				return c.methodDef(rec.Data)
 			case RecMethodEntry:
@@ -712,6 +753,12 @@ func (c *session) classDef(data []byte) error {
 	if len(c.classes) >= maxClassDefinitions {
 		return fmt.Errorf("Java class definition capacity exceeded")
 	}
+	if loadKind == ClassLoadExisting {
+		// Redefinition may replace code while an older generation is active.
+		// Retire every positive decision for this JVM for the rest of this
+		// session; the operation gate remains armed and treats it as lower.
+		c.poisonTrust()
+	}
 	c.classes[generation] = classDefinition{
 		name:        string(data[24:used]),
 		callbackLen: byteLen,
@@ -749,7 +796,45 @@ func (c *session) classPublished(data []byte) error {
 	definition.evidence.DefinitionPublished = true
 	definition.evidence.Identity.DefiningTID = definingTID
 	c.classes[generation] = definition
-	return nil
+	return c.promoteTrust(definition)
+}
+
+// classSource records a JVM-reported source claim for the exact definition.
+// It never changes the class's trust classification on its own.
+func (c *session) classSource(data []byte) error {
+	if len(data) < 24 {
+		return errors.New("truncated Java class source")
+	}
+	loaderID := binary.LittleEndian.Uint64(data[:8])
+	generation := binary.LittleEndian.Uint64(data[8:16])
+	kind := binary.LittleEndian.Uint16(data[16:18])
+	urlLen := int(binary.LittleEndian.Uint16(data[18:20]))
+	loaderKind := data[20]
+	used := 24 + urlLen
+	padding := (RecAlign - used%RecAlign) % RecAlign
+	if generation == 0 || urlLen > 4096 || used > len(data) ||
+		len(data)-used != padding || loaderKind > ClassLoaderOther ||
+		data[21] != 0 || data[22] != 0 || data[23] != 0 ||
+		(kind == ClassSourceURL && urlLen == 0) ||
+		(kind != ClassSourceURL && urlLen != 0) ||
+		kind < ClassSourceURL || kind > ClassSourceUnavailable {
+		return errors.New("invalid Java class source record")
+	}
+	for _, b := range data[used:] {
+		if b != 0 {
+			return errors.New("nonzero Java class source padding")
+		}
+	}
+	definition, ok := c.classes[generation]
+	if !ok || definition.evidence.Identity.LoaderID != loaderID ||
+		definition.evidence.SourceKind != 0 {
+		return fmt.Errorf("unmatched or duplicate Java class source %d", generation)
+	}
+	definition.evidence.SourceKind = kind
+	definition.evidence.SourceLoaderKind = loaderKind
+	definition.evidence.SourceURL = string(data[24:used])
+	c.classes[generation] = definition
+	return c.promoteTrust(definition)
 }
 
 func (c *session) peerClosed() bool {

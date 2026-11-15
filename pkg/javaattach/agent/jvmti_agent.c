@@ -27,6 +27,7 @@
 #define MAX_METHODS 65536
 #define MAX_CLASS_NAME 4096
 #define MAX_PENDING_CLASSES 65536
+#define MAX_SOURCE_CLAIMS 256
 #define MAX_SCOPE_FRAMES 64
 #define MAX_SCOPE_KEYS 16
 
@@ -77,6 +78,13 @@ typedef struct pending_class {
 	struct pending_class *next;
 } pending_class;
 
+typedef struct source_claim {
+	uint64_t loader_id, generation, epoch;
+	uint8_t loader_kind;
+	jobject domain; /* JNI global reference, released by the source worker */
+	jobject loader; /* retained until system-loader identity is available */
+} source_claim;
+
 static JavaVM *g_vm;
 static jvmtiEnv *g_jvmti;
 static int g_sock = -1;
@@ -91,6 +99,14 @@ static method_match *g_methods;
 static pending_class *g_pending_classes;
 static size_t g_pending_class_count;
 static pthread_mutex_t g_pending_class_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_source_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_source_ready = PTHREAD_COND_INITIALIZER;
+static source_claim g_source_queue[MAX_SOURCE_CLAIMS];
+static size_t g_source_head, g_source_count;
+static int g_source_worker_started;
+static int g_source_worker_failed;
+static uint64_t g_source_epoch = 1; /* guarded by g_lock */
+static jobject g_system_loader; /* JNI global ref, guarded by g_lock */
 static uint64_t g_next_key = 1;
 static size_t g_method_count;
 static uint64_t g_next_loader_id = 1;
@@ -323,6 +339,376 @@ static void emit_class_def(uint64_t loader_id, uint64_t generation,
 	if (cl)
 		memcpy(p + 24, name, cl);
 	(void)ring_write(TG_REC_CLASS_DEF, p, (uint32_t)(24 + cl));
+}
+
+/* Caller holds g_lock, including when called by the source worker. A full
+ * ring cannot carry a per-class unknown record; the loss counter makes that
+ * condition visible to the consumer and must never be treated as trust.
+ */
+static void emit_source_claim(uint64_t loader_id, uint64_t generation,
+			      uint8_t loader_kind, uint16_t kind,
+			      const unsigned char *url,
+			      uint16_t url_len)
+{
+	unsigned char p[24 + TG_CLASS_SOURCE_URL_MAX] = {0};
+	if (kind == TG_CLASS_SOURCE_URL) {
+		if (!url || !url_len || url_len > TG_CLASS_SOURCE_URL_MAX) {
+			kind = TG_CLASS_SOURCE_UNAVAILABLE;
+			url_len = 0;
+		}
+	} else
+		url_len = 0;
+	wr64(p, loader_id);
+	wr64(p + 8, generation);
+	wr16(p + 16, kind);
+	wr16(p + 18, url_len);
+	p[20] = loader_kind;
+	if (url_len)
+		memcpy(p + 24, url, url_len);
+	if (ring_write(TG_REC_CLASS_SOURCE_CLAIM, p, 24 + url_len) != 0 &&
+	    g_ring)
+		atomic_fetch_add(&g_ring->dropped_source_claims, 1);
+}
+
+/* Convert Java UTF-16 to strict UTF-8; JNI's modified UTF-8 is not suitable
+ * for the ring because it can encode NUL and surrogate halves differently.
+ */
+static int copy_source_url(JNIEnv *jni, jstring value, unsigned char *out,
+			   uint16_t *out_len)
+{
+	jsize chars = (*jni)->GetStringLength(jni, value);
+	if ((*jni)->ExceptionCheck(jni) || chars <= 0 ||
+	    chars > TG_CLASS_SOURCE_URL_MAX)
+		return -1;
+	const jchar *in = (*jni)->GetStringChars(jni, value, NULL);
+	if (!in || (*jni)->ExceptionCheck(jni)) {
+		if (in)
+			(*jni)->ReleaseStringChars(jni, value, in);
+		return -1;
+	}
+	size_t n = 0;
+	int valid = 1;
+	for (jsize i = 0; i < chars; i++) {
+		uint32_t cp = in[i];
+		if (cp >= 0xd800 && cp <= 0xdbff) {
+			if (++i == chars || in[i] < 0xdc00 || in[i] > 0xdfff) {
+				valid = 0;
+				break;
+			}
+			cp = 0x10000 + ((cp - 0xd800) << 10) +
+			     (in[i] - 0xdc00);
+		} else if (cp >= 0xdc00 && cp <= 0xdfff) {
+			valid = 0;
+			break;
+		}
+		size_t width = cp < 0x80 ? 1 : cp < 0x800 ? 2 :
+			       cp < 0x10000 ? 3 : 4;
+		if (n + width > TG_CLASS_SOURCE_URL_MAX) {
+			valid = 0;
+			break;
+		}
+		if (width == 1)
+			out[n++] = (unsigned char)cp;
+		else {
+			unsigned char prefix = width == 2 ? 0xc0 :
+					       width == 3 ? 0xe0 : 0xf0;
+			for (size_t shift = width - 1; shift > 0; shift--)
+				out[n++] = shift == width - 1
+						? (unsigned char)(prefix |
+								  (cp >> (shift * 6)))
+						: (unsigned char)(0x80 |
+								  (cp >> (shift * 6) &
+								   0x3f));
+			out[n++] = (unsigned char)(0x80 | (cp & 0x3f));
+		}
+	}
+	(*jni)->ReleaseStringChars(jni, value, in);
+	if (!valid)
+		return -1;
+	*out_len = (uint16_t)n;
+	return 0;
+}
+
+/* Only called by a daemon after VMInit, outside the class hook and locks.
+ * Java supplied CodeSource/URL methods may execute arbitrary Java code.
+ */
+static uint16_t resolve_source_claim(JNIEnv *jni, jobject domain,
+				     unsigned char *url, uint16_t *url_len)
+{
+	jclass domain_class = (*jni)->GetObjectClass(jni, domain);
+	if (!domain_class || (*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	jmethodID get_source = (*jni)->GetMethodID(
+	    jni, domain_class, "getCodeSource", "()Ljava/security/CodeSource;");
+	if (!get_source || (*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	jobject source = (*jni)->CallObjectMethod(jni, domain, get_source);
+	if ((*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	if (!source)
+		return TG_CLASS_SOURCE_NO_CODE_SOURCE;
+	jclass source_class = (*jni)->GetObjectClass(jni, source);
+	if (!source_class || (*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	jmethodID get_location = (*jni)->GetMethodID(
+	    jni, source_class, "getLocation", "()Ljava/net/URL;");
+	if (!get_location || (*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	jobject location = (*jni)->CallObjectMethod(jni, source,
+						   get_location);
+	if (!location || (*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	jclass url_class = (*jni)->GetObjectClass(jni, location);
+	if (!url_class || (*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	jmethodID to_external = (*jni)->GetMethodID(
+	    jni, url_class, "toExternalForm", "()Ljava/lang/String;");
+	if (!to_external || (*jni)->ExceptionCheck(jni))
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	jstring value = (jstring)(*jni)->CallObjectMethod(jni, location,
+							    to_external);
+	if (!value || (*jni)->ExceptionCheck(jni) ||
+	    copy_source_url(jni, value, url, url_len) != 0)
+		return TG_CLASS_SOURCE_UNAVAILABLE;
+	return TG_CLASS_SOURCE_URL;
+}
+
+static void source_worker_fail(JNIEnv *jni)
+{
+	/* An attach failure leaves at most MAX_SOURCE_CLAIMS global references
+	 * pinned because JNI is unavailable. With JNI, release them normally.
+	 */
+	source_claim lost[MAX_SOURCE_CLAIMS];
+	size_t count = 0;
+	pthread_mutex_lock(&g_source_lock);
+	g_source_worker_failed = 1;
+	g_source_worker_started = 0;
+	while (g_source_count) {
+		lost[count++] = g_source_queue[g_source_head];
+		g_source_head = (g_source_head + 1) % MAX_SOURCE_CLAIMS;
+		g_source_count--;
+	}
+	pthread_mutex_unlock(&g_source_lock);
+	if (jni)
+		for (size_t i = 0; i < count; i++)
+		{
+			(*jni)->DeleteGlobalRef(jni, lost[i].domain);
+			if (lost[i].loader)
+				(*jni)->DeleteGlobalRef(jni, lost[i].loader);
+		}
+	pthread_mutex_lock(&g_lock);
+	for (size_t i = 0; i < count; i++)
+		if (lost[i].epoch == g_source_epoch && g_ring)
+			emit_source_claim(lost[i].loader_id,
+						  lost[i].generation,
+						  lost[i].loader_kind,
+						  TG_CLASS_SOURCE_UNAVAILABLE,
+						  NULL, 0);
+	pthread_mutex_unlock(&g_lock);
+}
+
+/* Cache the exact system loader object after VMInit. A custom system loader
+ * remains a system loader by identity, but this says nothing about bytes.
+ */
+static void cache_system_loader(JNIEnv *jni)
+{
+	if ((*jni)->PushLocalFrame(jni, 8) != JNI_OK)
+		goto clear;
+	jclass klass = (*jni)->FindClass(jni, "java/lang/ClassLoader");
+	if (!klass || (*jni)->ExceptionCheck(jni))
+		goto pop;
+	jmethodID get_system = (*jni)->GetStaticMethodID(
+	    jni, klass, "getSystemClassLoader", "()Ljava/lang/ClassLoader;");
+	if (!get_system || (*jni)->ExceptionCheck(jni))
+		goto pop;
+	jobject loader = (*jni)->CallStaticObjectMethod(jni, klass, get_system);
+	if (!loader || (*jni)->ExceptionCheck(jni))
+		goto pop;
+	/* A user-supplied java.system.class.loader is also returned by this
+	 * method. Only the JDK 21 built-in AppClassLoader is eligible for the
+	 * bounded startup-artifact profile. All other loaders stay unknown.
+	 */
+	jclass actual_class = (*jni)->GetObjectClass(jni, loader);
+	if (!actual_class || (*jni)->ExceptionCheck(jni))
+		goto pop;
+	char *signature = NULL;
+	if ((*g_jvmti)->GetClassSignature(g_jvmti, actual_class,
+					     &signature, NULL) != JVMTI_ERROR_NONE)
+		goto pop;
+	int builtin = signature && strcmp(signature,
+		"Ljdk/internal/loader/ClassLoaders$AppClassLoader;") == 0;
+	(*g_jvmti)->Deallocate(g_jvmti, (unsigned char *)signature);
+	if (!builtin)
+		goto pop;
+	jobject global = (*jni)->NewGlobalRef(jni, loader);
+	if (!global || (*jni)->ExceptionCheck(jni)) {
+		if (global)
+			(*jni)->DeleteGlobalRef(jni, global);
+		goto pop;
+	}
+	pthread_mutex_lock(&g_lock);
+	if (!g_system_loader) {
+		g_system_loader = global;
+		global = NULL;
+	}
+	pthread_mutex_unlock(&g_lock);
+	if (global)
+		(*jni)->DeleteGlobalRef(jni, global);
+pop:
+	(*jni)->PopLocalFrame(jni, NULL);
+clear:
+	if ((*jni)->ExceptionCheck(jni))
+		(*jni)->ExceptionClear(jni);
+}
+
+static void *source_worker(void *unused)
+{
+	(void)unused;
+	JNIEnv *jni = NULL;
+	JavaVMAttachArgs args = {.version = JNI_VERSION_1_6,
+				 .name = "tetragon-jvmti-source",
+				 .group = NULL};
+	if ((*g_vm)->AttachCurrentThreadAsDaemon(g_vm, (void **)&jni, &args) !=
+	    JNI_OK) {
+		source_worker_fail(NULL);
+		return NULL;
+	}
+	/* VMInit can launch this thread before its callback returns. Wait for the
+	 * live phase before any Java method call or queued domain inspection.
+	 */
+	for (;;) {
+		jvmtiPhase phase;
+		jvmtiError err = (*g_jvmti)->GetPhase(g_jvmti, &phase);
+		if (err == JVMTI_ERROR_NONE && phase == JVMTI_PHASE_LIVE)
+			break;
+		if (err != JVMTI_ERROR_NONE || phase == JVMTI_PHASE_DEAD) {
+			source_worker_fail(jni);
+			(*g_vm)->DetachCurrentThread(g_vm);
+			return NULL;
+		}
+		struct timespec pause = {.tv_nsec = 1000000};
+		nanosleep(&pause, NULL);
+	}
+	cache_system_loader(jni);
+	for (;;) {
+		pthread_mutex_lock(&g_source_lock);
+		while (!g_source_count)
+			pthread_cond_wait(&g_source_ready, &g_source_lock);
+		source_claim claim = g_source_queue[g_source_head];
+		g_source_head = (g_source_head + 1) % MAX_SOURCE_CLAIMS;
+		g_source_count--;
+		pthread_mutex_unlock(&g_source_lock);
+
+		unsigned char url[TG_CLASS_SOURCE_URL_MAX];
+		uint16_t url_len = 0, kind = TG_CLASS_SOURCE_UNAVAILABLE;
+		uint8_t loader_kind = TG_CLASS_LOADER_BOOTSTRAP;
+		if (claim.loader)
+			loader_kind = g_system_loader
+				? ((*jni)->IsSameObject(jni, claim.loader,
+							  g_system_loader)
+					? TG_CLASS_LOADER_SYSTEM
+					: TG_CLASS_LOADER_OTHER)
+				: TG_CLASS_LOADER_UNKNOWN;
+		if ((*jni)->PushLocalFrame(jni, 16) == JNI_OK) {
+			kind = resolve_source_claim(jni, claim.domain, url,
+						    &url_len);
+			if ((*jni)->ExceptionCheck(jni))
+				(*jni)->ExceptionClear(jni);
+			(*jni)->PopLocalFrame(jni, NULL);
+		} else if ((*jni)->ExceptionCheck(jni))
+			(*jni)->ExceptionClear(jni);
+		(*jni)->DeleteGlobalRef(jni, claim.domain);
+		if (claim.loader)
+			(*jni)->DeleteGlobalRef(jni, claim.loader);
+		pthread_mutex_lock(&g_lock);
+		if (claim.epoch == g_source_epoch && g_ring)
+			emit_source_claim(claim.loader_id, claim.generation,
+					  loader_kind, kind, url, url_len);
+		pthread_mutex_unlock(&g_lock);
+	}
+	return NULL;
+}
+
+static int start_source_worker(void)
+{
+	pthread_mutex_lock(&g_source_lock);
+	if (g_source_worker_started) {
+		pthread_mutex_unlock(&g_source_lock);
+		return 0;
+	}
+	g_source_worker_failed = 0;
+	g_source_worker_started = 1;
+	pthread_t thread;
+	int err = pthread_create(&thread, NULL, source_worker, NULL);
+	if (err)
+		g_source_worker_started = 0;
+	pthread_mutex_unlock(&g_source_lock);
+	if (err)
+		return -1;
+	pthread_detach(thread);
+	return 0;
+}
+
+/* No Java methods run in ClassFileLoadHook. NewGlobalRef is valid in the
+ * start/live phases (the agent does not request primordial hook events).
+ */
+static void queue_source_claim(JNIEnv *jni, uint64_t loader_id,
+			       uint64_t generation, jobject loader,
+			       jobject domain)
+{
+	if (!g_ring)
+		return;
+	uint8_t loader_kind = TG_CLASS_LOADER_UNKNOWN;
+	if (!loader)
+		loader_kind = TG_CLASS_LOADER_BOOTSTRAP;
+	if (!domain) {
+		emit_source_claim(loader_id, generation,
+				  loader_kind, TG_CLASS_SOURCE_NULL_DOMAIN,
+				  NULL, 0);
+		return;
+	}
+	if (!jni) {
+		emit_source_claim(loader_id, generation,
+				  loader_kind, TG_CLASS_SOURCE_UNAVAILABLE,
+				  NULL, 0);
+		return;
+	}
+	pthread_mutex_lock(&g_source_lock);
+	if (g_source_worker_failed || g_source_count == MAX_SOURCE_CLAIMS) {
+		pthread_mutex_unlock(&g_source_lock);
+		emit_source_claim(loader_id, generation,
+				  loader_kind, TG_CLASS_SOURCE_UNAVAILABLE,
+				  NULL, 0);
+		return;
+	}
+	jobject global = (*jni)->NewGlobalRef(jni, domain);
+	jobject loader_global = NULL;
+	if (global && loader && !(*jni)->ExceptionCheck(jni))
+		loader_global = (*jni)->NewGlobalRef(jni, loader);
+	if (!global || (loader && !loader_global) ||
+	    (*jni)->ExceptionCheck(jni)) {
+		if (global)
+			(*jni)->DeleteGlobalRef(jni, global);
+		if (loader_global)
+			(*jni)->DeleteGlobalRef(jni, loader_global);
+		if ((*jni)->ExceptionCheck(jni))
+			(*jni)->ExceptionClear(jni);
+		pthread_mutex_unlock(&g_source_lock);
+		emit_source_claim(loader_id, generation,
+				  loader_kind, TG_CLASS_SOURCE_UNAVAILABLE,
+				  NULL, 0);
+		return;
+	}
+	size_t tail = (g_source_head + g_source_count) % MAX_SOURCE_CLAIMS;
+	g_source_queue[tail] = (source_claim){.loader_id = loader_id,
+					       .generation = generation,
+					       .epoch = g_source_epoch,
+					       .loader_kind = loader_kind,
+					       .domain = global,
+					       .loader = loader_global};
+	g_source_count++;
+	pthread_cond_signal(&g_source_ready);
+	pthread_mutex_unlock(&g_source_lock);
 }
 
 /* A failed or concurrent definition can leave the same loader/name pending.
@@ -1680,8 +2066,6 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 					 jint *new_len,
 					 unsigned char **new_bytes)
 {
-	(void)jni;
-	(void)domain;
 	if (len <= 0)
 		return;
 	pthread_mutex_lock(&g_lock);
@@ -1713,6 +2097,7 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	uint16_t load_kind = redefining ? TG_CLASS_LOAD_EXISTING
 					: TG_CLASS_LOAD_INITIAL;
 	emit_class_def(loader_id, generation, load_kind, name, (uint32_t)len);
+	queue_source_claim(jni, loader_id, generation, loader, domain);
 	if (load_kind == TG_CLASS_LOAD_INITIAL)
 		remember_pending_class(loader_id, generation, name);
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_CALLBACK, loader_id,
@@ -1846,6 +2231,7 @@ static void cleanup_control_session(void)
 		free(m->descriptor);
 		free(m);
 	}
+	g_source_epoch++; /* queued claims belong to the closed control session */
 	g_ring = NULL;
 	void *ring_map = g_ring_map;
 	size_t ring_len = g_ring_len;
@@ -2082,7 +2468,8 @@ static void JNICALL startup_vm_init(jvmtiEnv *jvmti, JNIEnv *jni,
 {
 	(void)jvmti;
 	(void)thread;
-	if (define_hook_class(jni) != 0 || start_control_thread() != 0)
+	if (define_hook_class(jni) != 0 || start_source_worker() != 0 ||
+	    start_control_thread() != 0)
 		(*jni)->FatalError(jni, "tetragon-jvmti: startup initialization failed");
 }
 
@@ -2195,7 +2582,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	JNIEnv *jni = NULL;
 	if (!startup &&
 	    ((*vm)->GetEnv(vm, (void **)&jni, JNI_VERSION_1_6) != JNI_OK ||
-	     define_hook_class(jni) != 0)) {
+	     define_hook_class(jni) != 0 || start_source_worker() != 0)) {
 		fprintf(stderr, "tetragon-jvmti: failed to define TetragonHook "
 				"bootstrap class\n");
 		return JNI_ERR;

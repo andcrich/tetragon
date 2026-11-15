@@ -49,6 +49,11 @@ type ClassEvidence struct {
 	AgentTransformed           bool
 	AgentTransformVerified     bool
 	EvidenceLost               bool
+	// SourceKind and SourceURL come from the JVM's ProtectionDomain. They are
+	// claims, not verified backing or byte-to-file proof.
+	SourceKind       uint16
+	SourceLoaderKind uint8
+	SourceURL        string
 }
 
 type ClassClassification struct {
