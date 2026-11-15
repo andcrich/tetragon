@@ -6,6 +6,8 @@
 #include "compiler.h"
 #include "bpf_tracing.h"
 #include "common.h"
+/* Java marker uprobes share task-keyed selector heaps with the trust LSM. */
+#define USE_HASH_HEAP
 #include "process.h"
 #include "java_class_stage.h"
 #include "java_method_scope.h"

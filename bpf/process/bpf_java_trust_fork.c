@@ -6,6 +6,8 @@
 #include "compiler.h"
 #include "bpf_tracing.h"
 #include "common.h"
+/* Fork tracing shares selector heap maps with the trust LSM core. */
+#define USE_HASH_HEAP
 #include "process.h"
 #include "java_jvmti_trust.h"
 
