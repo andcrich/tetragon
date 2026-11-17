@@ -256,9 +256,22 @@ static int receive_packet(unsigned char *buf, size_t cap, size_t *len,
 			     .msg_iovlen = 1,
 			     .msg_control = control,
 			     .msg_controllen = sizeof(control)};
-	ssize_t n = recvmsg(g_sock, &msg, 0);
-	if (n < 8 || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)))
+	ssize_t n;
+	do {
+		msg.msg_flags = 0;
+		msg.msg_controllen = sizeof(control);
+		n = recvmsg(g_sock, &msg, 0);
+	} while (n < 0 && errno == EINTR);
+	if (n < 0)
 		return -1;
+	if (n == 0) {
+		errno = ECONNRESET;
+		return -1;
+	}
+	if (n < 8 || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
+		errno = EPROTO;
+		return -1;
+	}
 	*len = (size_t)n;
 	*passed_fd = -1;
 	for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c;
@@ -2452,12 +2465,20 @@ static void *control_thread(void *unused)
 	for (;;) {
 		size_t n = 0;
 		int fd = -1;
-		if (receive_packet(buf, sizeof(buf), &n, &fd) != 0)
+		if (receive_packet(buf, sizeof(buf), &n, &fd) != 0) {
+			int saved_errno = errno;
+			fprintf(stderr, "tetragon-jvmti: control receive ended: %s (%d)\n",
+				strerror(saved_errno), saved_errno);
 			break;
+		}
 		if (fd >= 0)
 			close(fd);
-		if (handle_command(buf, n) != 0)
+		if (handle_command(buf, n) != 0) {
+			fprintf(stderr,
+				"tetragon-jvmti: control command failed: type=%u\n",
+				(unsigned)rd16(buf));
 			break;
+		}
 	}
 	cleanup_control_session();
 	(*g_vm)->DetachCurrentThread(g_vm);
