@@ -66,7 +66,7 @@ type jdkMapping struct {
 // pathname or Java version alone cannot select the binary being executed.
 func findMappedJDKLibrary(maps []byte, basename string) (jdkMapping, error) {
 	if basename != "libjava.so" && basename != "libzip.so" &&
-		basename != "libjvm.so" {
+		basename != "libjimage.so" && basename != "libjvm.so" {
 		return jdkMapping{}, fmt.Errorf("unsupported Java native library %q", basename)
 	}
 	var found jdkMapping
@@ -114,7 +114,7 @@ func findMappedJDKLibrary(maps []byte, basename string) (jdkMapping, error) {
 	return found, nil
 }
 
-// libjava and libzip may be loaded after Agent_OnLoad. Pin their inode from
+// libjava, libzip and libjimage may be loaded after Agent_OnLoad. Pin their inode from
 // the same JDK distribution as the already mapped libjvm before releasing
 // startup. A future uprobe fires only if the JVM actually loads that pinned
 // inode. If the library is already mapped, require its mapped inode to match.
@@ -125,7 +125,8 @@ func openJDKSiblingLibrary(pid uint32, startTicks, execKtime uint64,
 		filepath.Base(jvm.path) != "libjvm.so" ||
 		filepath.Base(filepath.Dir(jvm.path)) != "server" ||
 		filepath.Base(filepath.Dir(filepath.Dir(jvm.path))) != "lib" ||
-		(basename != "libjava.so" && basename != "libzip.so") ||
+		(basename != "libjava.so" && basename != "libzip.so" &&
+			basename != "libjimage.so") ||
 		expectedBuildID == "" {
 		return nil, errors.New("incomplete Java sibling library identity")
 	}

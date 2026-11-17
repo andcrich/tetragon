@@ -115,6 +115,7 @@ type sourceProofValue struct {
 const (
 	sourceStored   = 1
 	sourceDeflated = 2
+	sourceJIMAGE   = 3
 	sourceLower    = 1
 )
 
@@ -208,7 +209,8 @@ func classSourceProofWitness(backend *TrustBackend, e ClassEvidence,
 		flags |= proofTransform | proofAgentOutput
 	}
 	return proof.Invalid == 0 && proof.Reserved == 0 &&
-		(proof.SourceMode == sourceStored || proof.SourceMode == sourceDeflated) &&
+		(proof.SourceMode == sourceStored || proof.SourceMode == sourceDeflated ||
+			proof.SourceMode == sourceJIMAGE) &&
 		proof.BackingRole == sourceLower && proof.BackingInode != 0 &&
 		proof.BackingDev != 0 && proof.BackingReads != 0 &&
 		proof.Attempt != 0 && proof.SourceSequence != 0 &&

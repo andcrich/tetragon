@@ -197,6 +197,21 @@ func nativeUprobes(libs *nativeJDKLibraries, agent *mappedJDKLibrary) []nativeUp
 		{"java_native_set_bytes_enter", p.jniSetBytes, libs.jvm, false},
 		{"java_native_set_bytes_return", p.jniSetBytes, libs.jvm, true},
 		{"java_native_gc", "tg_java_gc_transition", agent, false},
+		{"java_image_load_enter", p.imageLoad, libs.jvm, false},
+		{"java_image_load_return", p.imageLoad, libs.jvm, true},
+		{"java_image_open_enter", p.imageOpen, libs.jvm, false},
+		{"java_image_open_return", p.imageOpen, libs.jvm, true},
+		{"java_image_resource_enter", p.imageResource, libs.image, false},
+		{"java_image_resource_return", p.imageResource, libs.image, true},
+		{"java_image_location_enter", p.imageRead, libs.image, false},
+		{"java_image_factory_enter", p.factory, libs.jvm, false},
+		{"java_image_factory_return", p.factory, libs.jvm, true},
+		{"java_image_class_bytes", "tg_java_class_bytes_transition", agent, false},
+		{"java_image_transform", "tg_java_transform_transition", agent, false},
+		{"java_image_parser_enter", p.parser, libs.jvm, false},
+		{"java_image_parser_return", p.parser, libs.jvm, true},
+		{"java_image_dictionary_enter", p.dictionary, libs.jvm, false},
+		{"java_image_dictionary_return", p.dictionary, libs.jvm, true},
 	}
 }
 
@@ -218,6 +233,8 @@ func (c *nativeCollector) attachKernelReads() error {
 	for _, hook := range []struct{ program, category, name string }{
 		{"java_native_read_enter", "syscalls", "sys_enter_read"},
 		{"java_native_read_exit", "syscalls", "sys_exit_read"},
+		{"java_image_pread_enter", "syscalls", "sys_enter_pread64"},
+		{"java_image_pread_exit", "syscalls", "sys_exit_pread64"},
 	} {
 		if err := c.attachProgram(hook.program, func(p *ebpf.Program) (link.Link, error) {
 			return link.Tracepoint(hook.category, hook.name, p, nil)
@@ -225,7 +242,10 @@ func (c *nativeCollector) attachKernelReads() error {
 			return err
 		}
 	}
-	for _, name := range []string{"java_native_vfs_read", "java_native_backing_read"} {
+	for _, name := range []string{
+		"java_native_vfs_read", "java_native_backing_read",
+		"java_image_vfs_read", "java_image_backing_read",
+	} {
 		if err := c.attachProgram(name, func(p *ebpf.Program) (link.Link, error) {
 			return link.AttachTracing(link.TracingOptions{Program: p})
 		}); err != nil {

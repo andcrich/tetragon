@@ -21,6 +21,10 @@ func TestFindMappedJDKLibraryRejectsAmbiguousIdentity(t *testing.T) {
 		mapping.path != "/opt/java/openjdk/lib/server/libjvm.so" {
 		t.Fatalf("valid mapped JVM rejected: mapping=%+v err=%v", mapping, err)
 	}
+	const image = "7a8aab05b000-7a8aac4a8000 r-xp 00000000 00:63 1386544 /opt/java/openjdk/lib/libjimage.so\n"
+	if mapping, err := findMappedJDKLibrary([]byte(image), "libjimage.so"); err != nil || mapping.inode != 1386544 {
+		t.Fatalf("valid mapped JIMAGE library rejected: mapping=%+v err=%v", mapping, err)
+	}
 	for name, maps := range map[string]string{
 		"unmapped":       "",
 		"not executable": "7a8aab05b000-7a8aac4a8000 r--p 00000000 00:63 1386542 /opt/java/openjdk/lib/server/libjvm.so\n",

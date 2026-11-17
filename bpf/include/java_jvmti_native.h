@@ -10,6 +10,7 @@
 #define JAVA_NATIVE_BYTE_CHUNK 64
 #define JAVA_NATIVE_SOURCE_STORED 1
 #define JAVA_NATIVE_SOURCE_DEFLATED 2
+#define JAVA_NATIVE_SOURCE_JIMAGE 3
 
 /* Staged only for an exact JVM execution while Agent_OnLoad is waiting.
  * Epoch changes at every GC boundary, invalidating source tokens that hold
@@ -56,9 +57,16 @@ struct java_native_layout_value {
 	__u32 cp_holder;
 	__u32 cld_loader;
 	__u32 oop_handle_object;
+	__u32 image_fd;
+	__u32 image_index_size;
+	__u32 image_file_size;
+	__u32 location_attributes;
+	__u32 attr_offset;
+	__u32 attr_compressed;
+	__u32 attr_uncompressed;
 };
 
-_Static_assert(sizeof(struct java_native_layout_value) == 44,
+_Static_assert(sizeof(struct java_native_layout_value) == 72,
 	"Java native layout value ABI");
 
 struct {

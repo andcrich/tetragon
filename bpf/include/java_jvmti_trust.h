@@ -95,7 +95,14 @@ FUNC_INLINE int java_jvmti_unknown_matches(
 	return target->missing_evidence != JAVA_JVMTI_MISSING_IGNORE;
 }
 
-FUNC_INLINE int java_jvmti_operation_matches(void)
+/* The policy-scoped jtrust_classes map contains the final classification
+ * after Tetragon has checked the native source, agent byte transitions,
+ * parser/publication and ClassPrepare witnesses. The LSM must read that
+ * decision for the current execution and generation; repeating the complete
+ * proof inside every operation hook exceeds the verifier's instruction
+ * budget and does not add a new witness.
+ */
+FUNC_LOCAL int java_jvmti_operation_matches(void)
 {
 	__u32 tgid = get_current_pid_tgid() >> 32;
 	struct execve_map_value *exec = execve_map_get_noinit(tgid);
@@ -132,63 +139,11 @@ FUNC_INLINE int java_jvmti_operation_matches(void)
 		};
 		struct java_jvmti_class_value *trust =
 			map_lookup_elem(&jtrust_classes, &class);
-		if (trust && trust->trust == JAVA_JVMTI_TRUST_LOWER)
+		if (trust && !trust->reserved &&
+		    trust->trust == JAVA_JVMTI_TRUST_LOWER)
 			return 1;
-		if (!trust || trust->trust != JAVA_JVMTI_TRUST_HIGHER) {
-			unknown = 1;
-			continue;
-		}
-		struct java_jvmti_source_key source_key = {
-			.tgid = tgid, .exec_ktime = exec->key.ktime,
-			.loader_id = frame->loader_id,
-			.generation = frame->generation,
-		};
-		struct java_jvmti_source_value *proof =
-			map_lookup_elem(&jclass_srcproof, &source_key);
-		struct java_class_identity_key identity_key = {
-			.tgid = tgid, .exec_ktime = exec->key.ktime,
-			.loader_id = frame->loader_id,
-			.generation = frame->generation,
-		};
-		struct java_class_identity_record *identity =
-			map_lookup_elem(&jclass_identity, &identity_key);
-		struct java_class_stage_key stage_key = {
-			.tgid = tgid, .exec_ktime = exec->key.ktime,
-			.loader_id = frame->loader_id,
-			.generation = frame->generation,
-		};
-		if (identity)
-			stage_key.tid = identity->defining_tid;
-		struct java_class_stage_record *stage =
-			map_lookup_elem(&jclass_stage, &stage_key);
-		__u32 flags = JAVA_JVMTI_PROOF_READ |
-			JAVA_JVMTI_PROOF_CALLBACK |
-			JAVA_JVMTI_PROOF_SUBMITTED |
-			JAVA_JVMTI_PROOF_PARSER |
-			JAVA_JVMTI_PROOF_FACTORY |
-			JAVA_JVMTI_PROOF_DICTIONARY;
-		if (proof && proof->source_mode == JAVA_JVMTI_SOURCE_DEFLATED)
-			flags |= JAVA_JVMTI_PROOF_DECODE;
-		if (stage && stage->callback_submitted_equal == 0)
-			flags |= JAVA_JVMTI_PROOF_TRANSFORM |
-				JAVA_JVMTI_PROOF_AGENT_OUTPUT;
-		if (!proof || proof->invalid ||
-		    (proof->source_mode != JAVA_JVMTI_SOURCE_STORED &&
-		     proof->source_mode != JAVA_JVMTI_SOURCE_DEFLATED) ||
-		    proof->backing_role != JAVA_JVMTI_SOURCE_LOWER ||
-		    !proof->backing_inode || !proof->backing_dev ||
-		    !proof->backing_reads || !proof->source_length ||
-		    !proof->final_length ||
-		    !proof->attempt || !proof->source_sequence ||
-		    !proof->klass || !proof->constant_pool ||
-		    proof->proof_flags != flags ||
-		    !identity || identity->invalid || !identity->published ||
-		    !identity->defining_tid || !stage || stage->invalid ||
-		    stage->stage != JAVA_CLASS_STAGE_PUBLISHED ||
-		    stage->load_kind != 1 ||
-		    stage->callback_submitted_equal > 1 ||
-		    stage->callback_len != proof->source_length ||
-		    stage->submitted_len != proof->final_length)
+		if (!trust || trust->reserved ||
+		    trust->trust != JAVA_JVMTI_TRUST_HIGHER)
 			unknown = 1;
 	}
 	return unknown && java_jvmti_unknown_matches(target);

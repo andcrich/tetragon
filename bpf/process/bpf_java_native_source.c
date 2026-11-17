@@ -346,7 +346,17 @@ FUNC_INLINE struct java_native_layout_value *native_layout(__u32 tgid,
 	    layout->cp_holder >= 4096 ||
 	    layout->cld_loader >= 4096 ||
 	    layout->oop_handle_object >= 4096 ||
-	    layout->cld_loader + layout->oop_handle_object >= 4096)
+	    layout->cld_loader + layout->oop_handle_object >= 4096 ||
+	    layout->image_fd >= 4096 ||
+	    layout->image_index_size >= 4096 ||
+	    layout->image_file_size >= 4096 ||
+	    layout->location_attributes >= 4096 ||
+	    layout->attr_offset >= 16 ||
+	    layout->attr_compressed >= 16 ||
+	    layout->attr_uncompressed >= 16 ||
+	    layout->attr_offset == layout->attr_compressed ||
+	    layout->attr_offset == layout->attr_uncompressed ||
+	    layout->attr_compressed == layout->attr_uncompressed)
 		return 0;
 	return layout;
 }
@@ -1524,3 +1534,5 @@ int java_native_gc(struct pt_regs *ctx)
 		owner->epoch++;
 	return 0;
 }
+
+#include "java_jvmti_jimage_acquire.h"
