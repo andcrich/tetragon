@@ -863,16 +863,41 @@ func (c *session) classSource(data []byte) error {
 func (c *session) peerClosed() bool {
 	raw, err := c.conn.SyscallConn()
 	if err != nil {
+		if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+			logger.GetLogger().Info("Java provenance control liveness failed",
+				"pid", c.pid, "error", err)
+		}
 		return true
 	}
 	closed := false
+	var pollErr error
+	var revents int16
 	err = raw.Control(func(fd uintptr) {
 		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLHUP | unix.POLLERR | unix.POLLRDHUP}}
-		if n, e := unix.Poll(poll, 0); e != nil || n > 0 &&
-			poll[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLRDHUP) != 0 {
-			closed = true
+		for attempts := 0; attempts < 8; attempts++ {
+			n, e := unix.Poll(poll, 0)
+			if errors.Is(e, unix.EINTR) {
+				if attempts == 7 {
+					pollErr = e
+					closed = true
+				}
+				continue
+			}
+			if e != nil {
+				pollErr = e
+				closed = true
+			} else if n > 0 {
+				revents = poll[0].Revents
+				closed = revents&(unix.POLLHUP|unix.POLLERR|unix.POLLRDHUP) != 0
+			}
+			break
 		}
 	})
+	if (err != nil || closed) && os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+		logger.GetLogger().Info("Java provenance control liveness ended",
+			"pid", c.pid, "controlError", err,
+			"pollError", pollErr, "revents", revents)
+	}
 	return err != nil || closed
 }
 
