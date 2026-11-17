@@ -129,6 +129,7 @@ struct tg_rec_hdr {
 #define TG_CLASS_SOURCE_URL_MAX 4096
 #define TG_CLASS_SOURCE_URL 1
 #define TG_CLASS_SOURCE_NULL_DOMAIN 2
+/* CodeSource absent, or its location absent: no artifact URL is claimed. */
 #define TG_CLASS_SOURCE_NO_CODE_SOURCE 3
 #define TG_CLASS_SOURCE_UNAVAILABLE 4
 

@@ -516,8 +516,14 @@ static uint16_t resolve_source_claim(JNIEnv *jni, jobject domain,
 		return TG_CLASS_SOURCE_UNAVAILABLE;
 	jobject location = (*jni)->CallObjectMethod(jni, source,
 						   get_location);
-	if (!location || (*jni)->ExceptionCheck(jni))
+	if ((*jni)->ExceptionCheck(jni))
 		return TG_CLASS_SOURCE_UNAVAILABLE;
+	/* ClassLoader.defineClass can use a default ProtectionDomain whose
+	 * CodeSource exists but has no location. That is an explicit lack of a
+	 * source artifact, not a failure of the source-claim reader.
+	 */
+	if (!location)
+		return TG_CLASS_SOURCE_NO_CODE_SOURCE;
 	jclass url_class = (*jni)->GetObjectClass(jni, location);
 	if (!url_class || (*jni)->ExceptionCheck(jni))
 		return TG_CLASS_SOURCE_UNAVAILABLE;
