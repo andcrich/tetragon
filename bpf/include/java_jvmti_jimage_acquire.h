@@ -10,6 +10,26 @@
  */
 #define JAVA_JIMAGE_DEPTH 8
 
+/* Opt-in trace reason codes. For 1, 30-34 and 40-41, key is a class
+ * generation; for 10-11 it is the Klass address; for 12-13, 20-23 it is
+ * the constant-pool address. They contain no source bytes or class names.
+ */
+#define JAVA_IMAGE_DIAG_CANDIDATE          1
+#define JAVA_IMAGE_DIAG_DICT_ENTER        10
+#define JAVA_IMAGE_DIAG_DICT_LAYOUT       11
+#define JAVA_IMAGE_DIAG_DICT_NO_CANDIDATE 12
+#define JAVA_IMAGE_DIAG_DICT_MISMATCH     13
+#define JAVA_IMAGE_DIAG_DICT_PENDING      20
+#define JAVA_IMAGE_DIAG_DICT_NO_STORAGE   21
+#define JAVA_IMAGE_DIAG_DICT_RETURN       22
+#define JAVA_IMAGE_DIAG_DICT_RETURN_MISS  23
+#define JAVA_IMAGE_DIAG_PUBLISH_NO_LOAD   30
+#define JAVA_IMAGE_DIAG_PUBLISH_NO_DICT   31
+#define JAVA_IMAGE_DIAG_PUBLISH_BAD_PROOF 32
+#define JAVA_IMAGE_DIAG_PUBLISH_DONE      33
+#define JAVA_IMAGE_DIAG_LOAD_DONE         40
+#define JAVA_IMAGE_DIAG_LOAD_MISMATCH     41
+
 struct java_jimage_source_key {
 	__u32 tgid;
 	__u32 reserved;
@@ -806,6 +826,8 @@ int java_image_factory_return(struct pt_regs *ctx)
 	}
 	proof->proof_flags |= JAVA_JVMTI_PROOF_FACTORY;
 	frame->stage = 5;
+	native_debug_emit(frame->exec_ktime, frame->generation,
+			  JAVA_IMAGE_DIAG_CANDIDATE);
 	return 0;
 }
 
@@ -813,9 +835,18 @@ FUNC_INLINE void native_image_publish_if_complete(
 	struct java_jimage_candidate_key *key,
 	struct java_jimage_candidate_value *candidate)
 {
-	if (!candidate || !candidate->load_ok ||
-	    !candidate->dictionary_ok)
+	if (!candidate)
 		return;
+	if (!candidate->load_ok) {
+		native_debug_emit(key->exec_ktime, candidate->generation,
+				  JAVA_IMAGE_DIAG_PUBLISH_NO_LOAD);
+		return;
+	}
+	if (!candidate->dictionary_ok) {
+		native_debug_emit(key->exec_ktime, candidate->generation,
+				  JAVA_IMAGE_DIAG_PUBLISH_NO_DICT);
+		return;
+	}
 	struct java_jvmti_source_key proof_key = {
 		.tgid = key->tgid,
 		.exec_ktime = key->exec_ktime,
@@ -834,8 +865,14 @@ FUNC_INLINE void native_image_publish_if_complete(
 	    proof->attempt == candidate->attempt &&
 	    proof->klass == candidate->klass &&
 	    proof->constant_pool == key->constant_pool &&
-	    (proof->proof_flags & required) == required)
+	    (proof->proof_flags & required) == required) {
 		proof->proof_flags |= JAVA_JVMTI_PROOF_DICTIONARY;
+		native_debug_emit(key->exec_ktime, candidate->generation,
+				  JAVA_IMAGE_DIAG_PUBLISH_DONE);
+	} else {
+		native_debug_emit(key->exec_ktime, candidate->generation,
+				  JAVA_IMAGE_DIAG_PUBLISH_BAD_PROOF);
+	}
 	map_delete_elem(&jnative_image_candidates, key);
 }
 
@@ -851,10 +888,13 @@ int java_image_dictionary_enter(struct pt_regs *ctx)
 		get_current_pid_tgid() >> 32, execution);
 	__u64 klass = PT_REGS_PARM2(ctx), cld = PT_REGS_PARM3(ctx);
 	__u64 pool = 0;
+	native_debug_emit(execution, klass, JAVA_IMAGE_DIAG_DICT_ENTER);
 	if (!layout || !klass || !cld ||
 	    !native_user_u64(klass, layout->klass_constants, &pool) ||
-	    !pool)
+	    !pool) {
+		native_debug_emit(execution, klass, JAVA_IMAGE_DIAG_DICT_LAYOUT);
 		return 0;
+	}
 	struct java_jimage_candidate_key key = {
 		.tgid = get_current_pid_tgid() >> 32,
 		.exec_ktime = execution,
@@ -862,15 +902,25 @@ int java_image_dictionary_enter(struct pt_regs *ctx)
 	};
 	struct java_jimage_candidate_value *candidate =
 		map_lookup_elem(&jnative_image_candidates, &key);
-	if (!candidate || candidate->klass != klass ||
-	    candidate->cld != cld)
+	if (!candidate) {
+		native_debug_emit(execution, pool,
+				  JAVA_IMAGE_DIAG_DICT_NO_CANDIDATE);
 		return 0;
+	}
+	if (candidate->klass != klass || candidate->cld != cld) {
+		native_debug_emit(execution, pool,
+				  JAVA_IMAGE_DIAG_DICT_MISMATCH);
+		return 0;
+	}
 	struct task_struct *task = (void *)get_current_task_btf();
 	struct java_jimage_dictionary_pending *pending = task_storage_get(
 		&jnative_image_dictionary, task, 0,
 		BPF_LOCAL_STORAGE_GET_F_CREATE);
-	if (!pending)
+	if (!pending) {
+		native_debug_emit(execution, pool,
+				  JAVA_IMAGE_DIAG_DICT_NO_STORAGE);
 		return 0;
+	}
 	if (pending->depth) {
 		pending->valid = 0;
 		pending->depth++;
@@ -882,6 +932,7 @@ int java_image_dictionary_enter(struct pt_regs *ctx)
 	pending->cld = cld;
 	pending->depth = 1;
 	pending->valid = 1;
+	native_debug_emit(execution, pool, JAVA_IMAGE_DIAG_DICT_PENDING);
 	return 0;
 }
 
@@ -906,7 +957,14 @@ int java_image_dictionary_return(struct pt_regs *ctx)
 	if (candidate && candidate->klass == pending->klass &&
 	    candidate->cld == pending->cld) {
 		candidate->dictionary_ok = 1;
+		native_debug_emit(pending->key.exec_ktime,
+				  pending->key.constant_pool,
+				  JAVA_IMAGE_DIAG_DICT_RETURN);
 		native_image_publish_if_complete(&pending->key, candidate);
+	} else {
+		native_debug_emit(pending->key.exec_ktime,
+				  pending->key.constant_pool,
+				  JAVA_IMAGE_DIAG_DICT_RETURN_MISS);
 	}
 	pending->valid = 0;
 	return 0;
@@ -951,9 +1009,13 @@ int java_image_load_return(struct pt_regs *ctx)
 		    candidate->loader_id == frame->loader_id &&
 		    candidate->attempt == frame->attempt) {
 			candidate->load_ok = 1;
+			native_debug_emit(frame->exec_ktime, frame->generation,
+					  JAVA_IMAGE_DIAG_LOAD_DONE);
 			native_image_publish_if_complete(&candidate_key,
 							 candidate);
 		} else {
+			native_debug_emit(frame->exec_ktime, frame->generation,
+					  JAVA_IMAGE_DIAG_LOAD_MISMATCH);
 			native_image_poison_proof(frame);
 		}
 	} else if (frame->generation) {

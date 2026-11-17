@@ -19,6 +19,7 @@ import (
 	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/tetragon/pkg/bpf"
+	"github.com/cilium/tetragon/pkg/logger"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,6 +33,7 @@ type nativeCollector struct {
 	libraries  *nativeJDKLibraries
 	agent      *os.File
 	ownerKey   nativeOwnerKey
+	debug      bool
 }
 
 type nativeOwnerKey struct {
@@ -46,11 +48,21 @@ type nativeOwnerValue struct {
 	Invalid  uint32
 }
 
+type nativeDebugBudget struct {
+	Emitted uint32
+	Dropped uint32
+}
+
 func (c *nativeCollector) Close() error {
 	if c == nil {
 		return nil
 	}
 	if c.collection != nil {
+		if c.debug {
+			if budget := c.collection.Maps["jnative_debug_budget"]; budget != nil {
+				_ = budget.Delete(&c.ownerKey)
+			}
+		}
 		if owners := c.collection.Maps["jnative_owners"]; owners != nil {
 			_ = owners.Delete(&c.ownerKey)
 		}
@@ -290,6 +302,13 @@ func startNativeCollector(pid uint32, startTicks, execKtime uint64,
 		return nil, err
 	}
 	c := &nativeCollector{ownerKey: nativeOwnerKey{TGID: pid, ExecKtime: execKtime}}
+	// Opt in only for a bounded diagnostic run. Kernel lines are prefixed
+	// "tg-java" in trace_pipe; the BPF owner budget caps them at 8192 per
+	// exact JVM execution and never includes class names or source bytes.
+	c.debug = os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1"
+	if c.debug {
+		logger.GetLogger().Info("Java native provenance debugging enabled", "pid", pid, "execKtime", execKtime)
+	}
 	defer func() {
 		if err != nil {
 			_ = c.Close()
@@ -318,6 +337,15 @@ func startNativeCollector(pid uint32, startTicks, execKtime uint64,
 	if err != nil {
 		return nil, fmt.Errorf("open Java native source object: %w", err)
 	}
+	if c.debug {
+		debugVariable := spec.Variables["JAVA_NATIVE_DEBUG"]
+		if debugVariable == nil {
+			return nil, errors.New("Java native debug variable is missing")
+		}
+		if err := debugVariable.Set(uint32(1)); err != nil {
+			return nil, fmt.Errorf("enable Java native provenance debugging: %w", err)
+		}
+	}
 	execve, err := ebpf.LoadPinnedMap(filepath.Join(bpf.MapPrefixPath(), "execve_map"), nil)
 	if err != nil {
 		return nil, fmt.Errorf("open Java execution identity map: %w", err)
@@ -337,6 +365,16 @@ func startNativeCollector(pid uint32, startTicks, execKtime uint64,
 	c.collection, err = ebpf.NewCollectionWithOptions(spec, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load Java native source programs: %w", err)
+	}
+	if c.debug {
+		budget := c.collection.Maps["jnative_debug_budget"]
+		if budget == nil {
+			return nil, errors.New("Java native debug budget map is missing")
+		}
+		zero := nativeDebugBudget{}
+		if err := budget.Update(&c.ownerKey, &zero, ebpf.UpdateNoExist); err != nil {
+			return nil, fmt.Errorf("initialize Java native debug budget: %w", err)
+		}
 	}
 	if err = c.attachKernelReads(); err != nil {
 		return nil, err

@@ -15,6 +15,26 @@
 
 char _license[] __attribute__((section("license"), used)) = "Dual BSD/GPL";
 
+/* Opt-in native provenance diagnostics. The collector rewrites this rodata
+ * constant only for an explicitly enabled test. No class bytes, names, or
+ * paths are printed, and the per-execution budget bounds trace volume.
+ */
+volatile const __u32 JAVA_NATIVE_DEBUG = 0;
+
+struct java_native_debug_budget {
+	__u32 emitted;
+	__u32 dropped;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 256);
+	__type(key, struct java_native_owner_key);
+	__type(value, struct java_native_debug_budget);
+} jnative_debug_budget SEC(".maps");
+
+#define JAVA_NATIVE_DEBUG_LIMIT 8192
+
 /* Current-task storage needs no cross-CPU atomic. The low 32 bits are a
  * bounded per-task counter and the high 32 bits are the host TID. A recycled
  * TID cannot reuse an object address in the same GC epoch; GC invalidates
@@ -164,6 +184,38 @@ FUNC_INLINE struct java_native_owner_value *native_owner(__u32 tgid,
 	if (!owner || owner->invalid || owner->gc_active || !owner->epoch)
 		return 0;
 	return owner;
+}
+
+/* The reason code says whether key is a class generation or a constant-pool
+ * address. The exact execution token joins these lines to the policy maps.
+ */
+FUNC_INLINE void native_debug_emit(__u64 execution, __u64 key, __u32 reason)
+{
+	if (!JAVA_NATIVE_DEBUG || !execution)
+		return;
+	struct java_native_owner_key owner = {
+		.tgid = get_current_pid_tgid() >> 32,
+		.exec_ktime = execution,
+	};
+	struct java_native_debug_budget *budget =
+		map_lookup_elem(&jnative_debug_budget, &owner);
+	if (!budget)
+		return;
+	if (*(volatile __u32 *)&budget->emitted >= JAVA_NATIVE_DEBUG_LIMIT) {
+		__sync_fetch_and_add(&budget->dropped, 1);
+		return;
+	}
+	/* This BPF target supports XADD without a returned old value. Read the
+	 * monotonic count after it; concurrent increments can suppress lines,
+	 * but cannot emit more than the configured limit.
+	 */
+	__sync_fetch_and_add(&budget->emitted, 1);
+	if (*(volatile __u32 *)&budget->emitted > JAVA_NATIVE_DEBUG_LIMIT) {
+		__sync_fetch_and_add(&budget->dropped, 1);
+		return;
+	}
+	bpf_printk("tg-java exec=%llu key=%llu reason=%u", execution, key,
+		   reason);
 }
 
 FUNC_INLINE __u64 native_next_sequence(struct java_native_owner_value *owner,
@@ -724,6 +776,8 @@ int java_native_define_enter(struct pt_regs *ctx)
 	}
 	pending->array = native_handle_value(PT_REGS_PARM5(ctx));
 	pending->length = (__u32)length;
+	/* key is the JNI byte-array identity for ordinary JAR definitions. */
+	native_debug_emit(execution, pending->array, 60);
 	if (!pending->array || (__u32)PT_REGS_PARM6(ctx) != 0 ||
 	    !pending->length || pending->length > JAVA_NATIVE_MAX_BYTES) {
 		native_poison_definition(pending);
@@ -735,7 +789,12 @@ int java_native_define_enter(struct pt_regs *ctx)
 	};
 	struct java_native_source_token *source =
 		map_lookup_elem(&jnative_arrays, &key);
-	if (!source || source->invalid || source->epoch != owner->epoch ||
+	if (!source) {
+		native_debug_emit(execution, pending->array, 61);
+		native_poison_definition(pending);
+		return 0;
+	}
+	if (source->invalid || source->epoch != owner->epoch ||
 	    !source->sequence || source->length != pending->length ||
 	    source->offset != 0 ||
 	    source->backing_role != JAVA_SOURCE_ROLE_LOWER ||
@@ -743,11 +802,13 @@ int java_native_define_enter(struct pt_regs *ctx)
 	    !source->backing_calls ||
 	    (source->source_mode != JAVA_NATIVE_SOURCE_STORED &&
 	     source->source_mode != JAVA_NATIVE_SOURCE_DEFLATED)) {
+		native_debug_emit(execution, pending->array, 62);
 		native_poison_definition(pending);
 		return 0;
 	}
 	pending->source_sequence = source->sequence;
 	pending->stage = 1;
+	native_debug_emit(execution, pending->array, 63);
 	return 0;
 }
 
@@ -1287,6 +1348,8 @@ int java_native_raf_enter(struct pt_regs *ctx)
 	pending->raf_array = native_handle_value(pending->raf_handle);
 	pending->raf_offset = (__u32)PT_REGS_PARM4(ctx);
 	pending->raf_length = (__u32)PT_REGS_PARM5(ctx);
+	/* key is the JNI array identity for the Java read scope. */
+	native_debug_emit(execution, pending->raf_array, 50);
 	if (!pending->raf_array || !pending->raf_length ||
 	    pending->raf_length > JAVA_NATIVE_MAX_BYTES ||
 	    pending->raf_offset != 0)
@@ -1494,6 +1557,10 @@ int java_native_raf_return(struct pt_regs *ctx)
 		};
 		if (map_update_elem(&jnative_arrays, &key, token, BPF_ANY))
 			owner->invalid = 1;
+		else
+			native_debug_emit(execution, pending->raf_array, 51);
+	} else {
+		native_debug_emit(pending->exec_ktime, pending->raf_array, 52);
 	}
 	pending->depth = 0;
 	pending->raf_handle = 0;
