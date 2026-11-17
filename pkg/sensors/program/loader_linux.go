@@ -320,6 +320,7 @@ func uprobeAttachSingle(load *Program, prog *ebpf.Program, spec *ebpf.ProgramSpe
 			Address:      data.Address,
 			RefCtrOffset: data.RefCtrOffset,
 			Offset:       data.Offset,
+			PID:          data.PID,
 		}
 		if load.RetProbe {
 			return exec.Uretprobe(data.Symbol, prog, opts)
@@ -1097,6 +1098,7 @@ func doLoadProgram(
 		// that instead
 		opts.Programs.KernelTypes = load.KernelTypes
 	}
+	opts.Programs.ExtraRelocationTargets = load.ExtraRelocationTargets
 
 	opts.MapReplacements = pinnedMaps
 

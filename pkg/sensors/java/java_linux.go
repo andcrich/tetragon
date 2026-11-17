@@ -48,20 +48,23 @@ type processIdentity struct {
 
 type javaSensor struct {
 	*sensors.Sensor
-	mu             sync.Mutex
-	policy         javaagent.Policy
-	agentPath      string
-	agentEnabled   bool
-	executables    map[string]struct{}
-	argsContain    []string
-	active         map[int]processIdentity
-	startup        map[int]uint64
-	lastAttempt    map[int]time.Time
-	trustArtifacts []string
-	trustTargets   *program.Map
-	trustClasses   *program.Map
-	stop           chan struct{}
-	done           chan struct{}
+	mu              sync.Mutex
+	policy          javaagent.Policy
+	agentPath       string
+	agentEnabled    bool
+	executables     map[string]struct{}
+	argsContain     []string
+	active          map[int]processIdentity
+	startup         map[int]uint64
+	lastAttempt     map[int]time.Time
+	trustTargets    *program.Map
+	trustClasses    *program.Map
+	trustProof      *program.Map
+	trustStage      *program.Map
+	trustIDs        *program.Map
+	missingEvidence uint32
+	stop            chan struct{}
+	done            chan struct{}
 }
 
 var (
@@ -219,11 +222,9 @@ func (policyHandler) PolicyHandler(
 		)
 	}
 	var trustHooks []api.LsmHookSpec
+	var missingEvidence uint32
 	if spec.Trust != nil {
 		if err := validateTrustRestrictions(spec.Trust.LowerTrust); err != nil {
-			return nil, err
-		}
-		if err := validateTrustedArtifacts(spec.Trust.TrustedArtifacts); err != nil {
 			return nil, err
 		}
 		var err error
@@ -231,8 +232,12 @@ func (policyHandler) PolicyHandler(
 		if err != nil {
 			return nil, err
 		}
-		if len(trustHooks) == 0 || len(spec.Trust.TrustedArtifacts) == 0 {
-			return nil, errors.New("Java trust requires operations and at least one approved startup artifact")
+		if len(trustHooks) == 0 {
+			return nil, errors.New("Java trust requires at least one restricted operation")
+		}
+		missingEvidence, err = missingEvidenceMode(spec.Trust.MissingEvidence)
+		if err != nil {
+			return nil, err
 		}
 	}
 	executables := make(map[string]struct{})
@@ -330,9 +335,19 @@ func (policyHandler) PolicyHandler(
 		}
 	}
 	var lsmDestroy func() error
-	var trustTargets, trustClasses *program.Map
-	var trustArtifacts []string
+	var trustTargets, trustClasses, trustProof, trustStage, trustIDs *program.Map
 	if spec.Trust != nil {
+		for _, markerMap := range maps {
+			switch markerMap.Name {
+			case "jclass_stage":
+				trustStage = markerMap
+			case "jclass_identity":
+				trustIDs = markerMap
+			}
+		}
+		if trustStage == nil || trustIDs == nil {
+			return nil, errors.New("Java trust class identity maps are missing")
+		}
 		lsm, cores, err := tracing.BuildJavaTrustLSMSensor(policy, filterID, trustHooks)
 		if err != nil {
 			return nil, err
@@ -355,16 +370,22 @@ func (policyHandler) PolicyHandler(
 		for i, m := range maps {
 			if m.Name == "java_scopes" {
 				maps[i] = program.MapBuilderPolicy("java_scopes", append([]*program.Program{progs[2]}, shared...)...)
+			} else if m.Name == "jclass_stage" {
+				trustStage = program.MapBuilderPolicy("jclass_stage",
+					append([]*program.Program{progs[0], progs[1], progs[2]}, shared...)...)
+				maps[i] = trustStage
+			} else if m.Name == "jclass_identity" {
+				trustIDs = program.MapBuilderPolicy("jclass_identity",
+					append([]*program.Program{progs[0], progs[1], progs[2]}, shared...)...)
+				maps[i] = trustIDs
 			}
 		}
 		trustTargets = program.MapBuilderPolicy("jtrust_targets", shared...)
 		trustClasses = program.MapBuilderPolicy("jtrust_classes", shared...)
+		trustProof = program.MapBuilderPolicy("jclass_srcproof", shared...)
 		maps = append(maps, lsm.Maps...)
-		maps = append(maps, trustTargets, trustClasses)
+		maps = append(maps, trustTargets, trustClasses, trustProof)
 		progs = append(progs, lsm.Progs...)
-		for _, artifact := range spec.Trust.TrustedArtifacts {
-			trustArtifacts = append(trustArtifacts, artifact.Path)
-		}
 	}
 	bpfSensor := &sensors.Sensor{
 		Name:        sensorName + ":" + policy.TpName(),
@@ -375,18 +396,21 @@ func (policyHandler) PolicyHandler(
 		DestroyHook: lsmDestroy,
 	}
 	return &javaSensor{
-		Sensor:         bpfSensor,
-		policy:         agentPolicy,
-		agentPath:      agentPath,
-		agentEnabled:   agentEnabled,
-		executables:    executables,
-		argsContain:    args,
-		active:         make(map[int]processIdentity),
-		startup:        make(map[int]uint64),
-		lastAttempt:    make(map[int]time.Time),
-		trustArtifacts: trustArtifacts,
-		trustTargets:   trustTargets,
-		trustClasses:   trustClasses,
+		Sensor:          bpfSensor,
+		policy:          agentPolicy,
+		agentPath:       agentPath,
+		agentEnabled:    agentEnabled,
+		executables:     executables,
+		argsContain:     args,
+		active:          make(map[int]processIdentity),
+		startup:         make(map[int]uint64),
+		lastAttempt:     make(map[int]time.Time),
+		trustTargets:    trustTargets,
+		trustClasses:    trustClasses,
+		trustProof:      trustProof,
+		trustStage:      trustStage,
+		trustIDs:        trustIDs,
+		missingEvidence: missingEvidence,
 	}, nil
 }
 
@@ -455,14 +479,22 @@ func (s *javaSensor) Load(bpfDir string) error {
 	}
 	if s.trustTargets != nil {
 		if s.trustTargets.MapHandle == nil || s.trustClasses == nil ||
-			s.trustClasses.MapHandle == nil {
+			s.trustClasses.MapHandle == nil || s.trustStage == nil ||
+			s.trustStage.MapHandle == nil || s.trustIDs == nil ||
+			s.trustIDs.MapHandle == nil || s.trustProof == nil ||
+			s.trustProof.MapHandle == nil {
 			_ = s.Sensor.Unload(true)
 			return errors.New("Java trust maps were not loaded")
 		}
 		s.policy.Trust = &javaagent.TrustBackend{
 			Targets:          s.trustTargets.MapHandle,
 			Classes:          s.trustClasses.MapHandle,
-			TrustedArtifacts: append([]string(nil), s.trustArtifacts...),
+			SourceProof:      s.trustProof.MapHandle,
+			ClassStage:       s.trustStage.MapHandle,
+			ClassIDs:         s.trustIDs.MapHandle,
+			NativeObjectPath: filepath.Join(option.Config.HubbleLib, "bpf_java_native_source_v61.o"),
+			NativeAgentPath:  filepath.Join(filepath.Dir(optionSocketPath()), "tetragon-jvmti.so"),
+			MissingEvidence:  s.missingEvidence,
 		}
 	}
 	if !s.agentEnabled {

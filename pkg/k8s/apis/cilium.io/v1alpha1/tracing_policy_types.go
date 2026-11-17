@@ -194,18 +194,13 @@ type JavaTrust struct {
 	// LowerTrust specifies operations restricted for lower-trust code.
 	// +kubebuilder:validation:Optional
 	LowerTrust JavaRestrictions `json:"lowerTrust,omitempty"`
-	// TrustedArtifacts names startup JARs that may become higher trust only
-	// after exact JVMTI system-loader identity and read-only mount validation.
-	// A CodeSource URL or this path alone never grants higher trust.
+	// MissingEvidence controls this policy's treatment of an operation whose
+	// Java call stack cannot be fully classified. Restrict (the default)
+	// applies LowerTrust; Ignore skips this policy's restriction. Ignore does
+	// not classify the code as trusted or bypass other policies.
 	// +kubebuilder:validation:Optional
-	// +kubebuilder:validation:MaxItems=32
-	TrustedArtifacts []JavaTrustedArtifact `json:"trustedArtifacts,omitempty"`
-}
-
-type JavaTrustedArtifact struct {
-	// Path is an absolute path inside the target JVM's mount namespace.
-	// +kubebuilder:validation:MinLength=1
-	Path string `json:"path"`
+	// +kubebuilder:validation:Enum=Restrict;Ignore
+	MissingEvidence string `json:"missingEvidence,omitempty"`
 }
 
 // JavaRestrictions describes lower-trust operation restrictions.

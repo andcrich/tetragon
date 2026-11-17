@@ -95,6 +95,7 @@ type UprobeAttachData struct {
 	Address      uint64
 	Offset       uint64
 	RefCtrOffset uint64
+	PID          int
 }
 
 type MultiUprobeAttachSymbolsCookies struct {
@@ -171,6 +172,8 @@ type Program struct {
 
 	// Type information used for CO-RE relocations.
 	KernelTypes *btf.Spec
+	// Split module BTF required by programs that inspect module-private types.
+	ExtraRelocationTargets []*btf.Spec
 
 	// Tail call prefix/map
 	TcPrefix string

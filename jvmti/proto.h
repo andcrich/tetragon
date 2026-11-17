@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define TG_PROTO_VERSION 4
+#define TG_PROTO_VERSION 5
 
 /*
  * Control channel
@@ -50,6 +50,7 @@ enum {
 
 /* HELLO header flags: the agent is running before JVM initialization. */
 #define TG_HELLO_STARTUP 1
+#define TG_HELLO_GC_EVENTS 2
 
 /* hook kinds */
 enum {
@@ -151,8 +152,10 @@ enum {
 	TG_REC_METHOD_ENTRY = 3,
 	/*
 	 * u64 loader_id, u64 generation, u32 callback_byte_len,
-	 * u16 class_len, u16 load_kind, class name (may be empty for hidden
-	 * definitions). This is an identity witness, not source or publication.
+	 * u16 class_len, u16 load_kind, u8[32] callback_sha256,
+	 * class name (may be empty for hidden definitions). The digest is zero
+	 * when the callback bytes exceed the bounded hashing limit. Neither
+	 * identity nor matching bytes alone proves source or publication.
 	 */
 	TG_REC_CLASS_DEF = 4,
 	/* u64 loader_id, u64 generation, u32 defining_tid, u32 reserved.

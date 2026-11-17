@@ -54,8 +54,8 @@ func TestClassTrustRejectsUnprovenExistingAndTransform(t *testing.T) {
 	e.LoadKind = ClassLoadInitial
 	e.AgentTransformed = true
 	e.AgentTransformVerified = false
-	if got := ClassifyClass(e); got.Trust != TrustLower {
-		t.Fatalf("unverified transform not downgraded: %+v", got)
+	if got := ClassifyClass(e); got.Trust != TrustUnknown {
+		t.Fatalf("unverified transform not kept unknown: %+v", got)
 	}
 	e.AgentTransformVerified = true
 	if got := ClassifyClass(e); got.Trust != TrustHigher {
@@ -71,6 +71,23 @@ func TestOtherClassOriginsNeverPromote(t *testing.T) {
 		e.Origin = origin
 		if got := ClassifyClass(e); got.Trust == TrustHigher {
 			t.Errorf("origin %d promoted: %+v", origin, got)
+		}
+	}
+}
+
+func TestKnownLowerAndMissingEvidenceStayDistinct(t *testing.T) {
+	for _, origin := range []ClassOrigin{OriginMemory, OriginWritableData} {
+		e := completeImageEvidence()
+		e.Origin = origin
+		if got := ClassifyClass(e); got.Trust != TrustLower {
+			t.Errorf("known lower origin %d: %+v", origin, got)
+		}
+	}
+	for _, origin := range []ClassOrigin{OriginUnresolved, OriginUnsupportedMount} {
+		e := completeImageEvidence()
+		e.Origin = origin
+		if got := ClassifyClass(e); got.Trust != TrustUnknown {
+			t.Errorf("missing evidence origin %d: %+v", origin, got)
 		}
 	}
 }

@@ -54,6 +54,10 @@ type ClassEvidence struct {
 	SourceKind       uint16
 	SourceLoaderKind uint8
 	SourceURL        string
+	// CallbackDigest identifies the bytes seen in ClassFileLoadHook. It
+	// cannot establish a source until compared with bytes from an exact
+	// read-only backing file for this definition.
+	CallbackDigest [32]byte
 }
 
 type ClassClassification struct {
@@ -74,10 +78,10 @@ func ClassifyClass(e ClassEvidence) ClassClassification {
 	case OriginWritableData:
 		return ClassClassification{TrustLower, "writable backing data"}
 	case OriginUnsupportedMount:
-		return ClassClassification{TrustLower, "unsupported source mount"}
+		return ClassClassification{TrustUnknown, "unsupported source mount"}
 	case OriginReadOnlyImageData:
 		if e.AgentTransformed && !e.AgentTransformVerified {
-			return ClassClassification{TrustLower, "unverified class transformation"}
+			return ClassClassification{TrustUnknown, "unverified class transformation"}
 		}
 		if e.LoadKind == ClassLoadExisting && !e.HistoricalDefinitionProven {
 			return ClassClassification{TrustUnknown, "preexisting class source unproven"}
@@ -116,8 +120,8 @@ func EffectiveStackTrust(frames []ClassClassification) ClassTrust {
 	return TrustHigher
 }
 
-// RestrictAsLower applies the conservative lower-trust policy whenever the
-// execution cannot be positively shown to be higher trust.
+// RestrictAsLower models the default missing-evidence behavior. A policy may
+// instead ignore an unknown operation; that does not change its classification.
 func RestrictAsLower(trust ClassTrust) bool {
 	return trust != TrustHigher
 }

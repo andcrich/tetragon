@@ -95,6 +95,8 @@ PROCESS += bpf_generic_kprobe_v61.o bpf_generic_retkprobe_v61.o \
 	   bpf_java_start_v61.o \
 	   bpf_java_class_stage_v61.o \
 	   bpf_java_method_scope_v61.o \
+	   bpf_java_source_role_v61.o \
+	   bpf_java_native_source_v61.o \
 	   bpf_multi_uprobe_v61.o bpf_multi_retuprobe_v61.o \
 	   bpf_generic_rawtp_v61.o \
 	   bpf_generic_usdt_v61.o \
@@ -202,6 +204,10 @@ $(DEPSDIR)bpf_java_start_v61.d: $(PROCESSDIR)bpf_java_start.c
 $(DEPSDIR)bpf_java_class_stage_v61.d: $(PROCESSDIR)bpf_java_class_stage.c
 
 $(DEPSDIR)bpf_java_method_scope_v61.d: $(PROCESSDIR)bpf_java_method_scope.c
+
+$(DEPSDIR)bpf_java_source_role_v61.d: $(PROCESSDIR)bpf_java_source_role.c
+
+$(DEPSDIR)bpf_java_native_source_v61.d: $(PROCESSDIR)bpf_java_native_source.c
 
 $(DEPSDIR)bpf_java_trust_lsm_v61.d: $(PROCESSDIR)bpf_java_trust_lsm.c
 $(DEPSDIR)bpf_java_trust_exec_lsm_v61.d: $(PROCESSDIR)bpf_java_trust_exec_lsm.c

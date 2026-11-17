@@ -1731,18 +1731,12 @@ spec:
                             maxItems: 64
                             type: array
                         type: object
-                      trustedArtifacts:
-                        description: Startup artifact paths inside the target JVM mount namespace. A listed path alone does not grant higher trust.
-                        items:
-                          properties:
-                            path:
-                              minLength: 1
-                              type: string
-                          required:
-                          - path
-                          type: object
-                        maxItems: 32
-                        type: array
+                      missingEvidence:
+                        description: Restrict applies lowerTrust to operations with incomplete Java evidence (the default); Ignore skips this Java policy for those operations without classifying the code as trusted or bypassing other policies.
+                        enum:
+                        - Restrict
+                        - Ignore
+                        type: string
                     type: object
                   hooks:
                     description: A list of hooks selecting Java methods to monitor.

@@ -74,20 +74,22 @@ type processKey struct {
 }
 
 type session struct {
-	server      *Server
-	conn        *net.UnixConn
-	pid         uint32
-	startTicks  uint64
-	execKtime   uint64
-	startup     bool
-	ring        *Ring
-	mu          sync.Mutex
-	seq         uint32
-	methods     map[uint64]methodDefinition
-	classes     map[uint64]classDefinition // definition generation -> unproven evidence
-	applied     map[uint32]bool
-	trust       map[uint32]*trustBinding
-	trustPoison bool
+	server       *Server
+	conn         *net.UnixConn
+	pid          uint32
+	startTicks   uint64
+	execKtime    uint64
+	startup      bool
+	gcEvents     bool
+	ring         *Ring
+	mu           sync.Mutex
+	seq          uint32
+	methods      map[uint64]methodDefinition
+	classes      map[uint64]classDefinition // definition generation -> unproven evidence
+	trustPending map[uint64]time.Time       // bounded retry after native define returns
+	applied      map[uint32]bool
+	trust        map[uint32]*trustBinding
+	trustPoison  bool
 }
 
 const maxClassDefinitions = 65536
@@ -327,7 +329,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 	if version != ProtoVersion {
 		return
 	}
-	if h.Flags & ^uint16(HelloStartup) != 0 {
+	if h.Flags & ^uint16(HelloStartup|HelloGCEvents) != 0 {
 		return
 	}
 	startup := h.Flags&HelloStartup != 0
@@ -384,16 +386,18 @@ func (s *Server) handle(conn *net.UnixConn) {
 		return
 	}
 	c := &session{
-		server:     s,
-		conn:       conn,
-		pid:        uint32(pid),
-		startTicks: startTicks,
-		execKtime:  processExecKtime(uint32(pid)),
-		startup:    startup,
-		ring:       ring,
-		methods:    make(map[uint64]methodDefinition),
-		classes:    make(map[uint64]classDefinition),
-		applied:    make(map[uint32]bool),
+		server:       s,
+		conn:         conn,
+		pid:          uint32(pid),
+		startTicks:   startTicks,
+		execKtime:    processExecKtime(uint32(pid)),
+		startup:      startup,
+		gcEvents:     h.Flags&HelloGCEvents != 0,
+		ring:         ring,
+		methods:      make(map[uint64]methodDefinition),
+		classes:      make(map[uint64]classDefinition),
+		trustPending: make(map[uint64]time.Time),
+		applied:      make(map[uint32]bool),
 	}
 	s.mu.Lock()
 	s.sessions[c] = struct{}{}
@@ -697,6 +701,9 @@ func (c *session) drain(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if err := c.retryPendingTrust(); err != nil {
+			return err
+		}
 		// The native producer wakes this word when the consumer is waiting. A
 		// bounded futex wait also notices JVM termination without a wakeup.
 		notify := (*uint32)(unsafe.Pointer(&c.ring.data[ringOffNotify]))
@@ -727,7 +734,7 @@ func (c *session) drain(ctx context.Context) error {
 // source. A kernel source join and JVM publication witness are still required
 // before ClassifyClass can return higher trust.
 func (c *session) classDef(data []byte) error {
-	if len(data) < 24 {
+	if len(data) < 56 {
 		return fmt.Errorf("truncated Java class definition")
 	}
 	loaderID := binary.LittleEndian.Uint64(data[:8])
@@ -735,7 +742,7 @@ func (c *session) classDef(data []byte) error {
 	byteLen := binary.LittleEndian.Uint32(data[16:20])
 	classLen := int(binary.LittleEndian.Uint16(data[20:22]))
 	loadKind := binary.LittleEndian.Uint16(data[22:24])
-	used := 24 + classLen
+	used := 56 + classLen
 	padding := (RecAlign - used%RecAlign) % RecAlign
 	if generation == 0 || byteLen == 0 || classLen > 4096 ||
 		(loadKind != ClassLoadInitial && loadKind != ClassLoadExisting) ||
@@ -760,7 +767,7 @@ func (c *session) classDef(data []byte) error {
 		c.poisonTrust()
 	}
 	c.classes[generation] = classDefinition{
-		name:        string(data[24:used]),
+		name:        string(data[56:used]),
 		callbackLen: byteLen,
 		evidence: ClassEvidence{
 			Identity: DefinitionIdentity{
@@ -771,6 +778,9 @@ func (c *session) classDef(data []byte) error {
 			Origin:   OriginUnresolved,
 		},
 	}
+	definition := c.classes[generation]
+	copy(definition.evidence.CallbackDigest[:], data[24:56])
+	c.classes[generation] = definition
 	return nil
 }
 
@@ -796,7 +806,16 @@ func (c *session) classPublished(data []byte) error {
 	definition.evidence.DefinitionPublished = true
 	definition.evidence.Identity.DefiningTID = definingTID
 	c.classes[generation] = definition
-	return c.promoteTrust(definition)
+	if err := c.publishTrust(definition); err != nil {
+		return err
+	}
+	if c.hasTrustPolicies() && !c.hasPublishedTrust(definition) {
+		if len(c.trustPending) >= 4096 {
+			return errors.New("Java pending trust publication capacity exceeded")
+		}
+		c.trustPending[generation] = time.Now().Add(5 * time.Second)
+	}
+	return nil
 }
 
 // classSource records a JVM-reported source claim for the exact definition.
@@ -834,7 +853,7 @@ func (c *session) classSource(data []byte) error {
 	definition.evidence.SourceLoaderKind = loaderKind
 	definition.evidence.SourceURL = string(data[24:used])
 	c.classes[generation] = definition
-	return c.promoteTrust(definition)
+	return c.publishTrust(definition)
 }
 
 func (c *session) peerClosed() bool {

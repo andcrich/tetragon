@@ -127,14 +127,16 @@ func TestMethodDefinitionAndEntrySubmission(t *testing.T) {
 		{8, 10, ClassLoadExisting},
 		{7, 11, ClassLoadExisting},
 	} {
-		class := make([]byte, 32) // 24-byte identity, 3-byte name, padding.
+		class := make([]byte, 64) // identity, callback digest, name, padding.
 		binary.LittleEndian.PutUint64(class[:8], source.loader)
 		binary.LittleEndian.PutUint64(class[8:16], source.generation)
 		binary.LittleEndian.PutUint32(class[16:20], 128)
 		binary.LittleEndian.PutUint16(class[20:22], 3)
 		binary.LittleEndian.PutUint16(class[22:24], source.kind)
-		copy(class[24:], "a/B")
+		class[24] = 0xab
+		copy(class[56:], "a/B")
 		require.NoError(t, c.classDef(class))
+		require.Equal(t, byte(0xab), c.classes[source.generation].evidence.CallbackDigest[0])
 		require.Equal(t, TrustUnknown, ClassifyClass(c.classes[source.generation].evidence).Trust)
 	}
 	def := make([]byte, 56) // 40 bytes fixed, 9 bytes of strings, and padding.
@@ -210,13 +212,13 @@ func TestClassPublicationRequiresExactInitialDefinition(t *testing.T) {
 		{7, 9, ClassLoadInitial},
 		{8, 10, ClassLoadExisting},
 	} {
-		class := make([]byte, 32)
+		class := make([]byte, 64)
 		binary.LittleEndian.PutUint64(class[:8], source.loader)
 		binary.LittleEndian.PutUint64(class[8:16], source.generation)
 		binary.LittleEndian.PutUint32(class[16:20], 128)
 		binary.LittleEndian.PutUint16(class[20:22], 3)
 		binary.LittleEndian.PutUint16(class[22:24], source.kind)
-		copy(class[24:], "a/B")
+		copy(class[56:], "a/B")
 		require.NoError(t, c.classDef(class))
 	}
 	publication := make([]byte, 24)

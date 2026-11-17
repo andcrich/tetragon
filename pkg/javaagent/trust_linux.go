@@ -8,18 +8,64 @@ package javaagent
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/cilium/ebpf"
 )
 
 // TrustBackend is a policy-scoped, bounded startup profile. The maps are
 // created by the Java sensor, not by the agent. A CodeSource URL is only a
-// claim; higher trust also needs the built-in loader, publication, an exact
-// approved artifact, and a current read-only mount check.
+// claim; higher trust requires source, byte-transition, and publication proof
+// for this exact class definition, regardless of its loader or path.
 type TrustBackend struct {
 	Targets          *ebpf.Map
 	Classes          *ebpf.Map
-	TrustedArtifacts []string
+	SourceProof      *ebpf.Map
+	ClassStage       *ebpf.Map
+	ClassIDs         *ebpf.Map
+	NativeObjectPath string
+	NativeAgentPath  string
+	// MissingEvidence affects only the policy action for an unknown stack.
+	// It never creates a positive class trust record.
+	MissingEvidence uint32
+}
+
+// Exact ABIs of jclass_identity and jclass_stage. Both maps are policy
+// scoped and populated by kernel observations of this agent's class markers.
+type classIdentityKey struct {
+	TGID       uint32
+	Reserved   uint32
+	ExecKtime  uint64
+	LoaderID   uint64
+	Generation uint64
+}
+
+type classIdentityValue struct {
+	DefiningTID   uint32
+	DefiningNsTID uint32
+	Published     uint8
+	Invalid       uint8
+	Reserved      uint16
+}
+
+type classStageKey struct {
+	TGID       uint32
+	TID        uint32
+	ExecKtime  uint64
+	LoaderID   uint64
+	Generation uint64
+}
+
+type classStageValue struct {
+	CallbackAddr           uint64
+	SubmittedAddr          uint64
+	CallbackLen            uint32
+	SubmittedLen           uint32
+	LoadKind               uint16
+	Stage                  uint8
+	Invalid                uint8
+	CallbackSubmittedEqual uint8
+	Reserved               [3]byte
 }
 
 type trustTargetKey struct {
@@ -29,8 +75,8 @@ type trustTargetKey struct {
 }
 
 type trustTargetValue struct {
-	Armed    uint32
-	Reserved uint32
+	Armed           uint32
+	MissingEvidence uint32
 }
 
 type trustClassKey struct {
@@ -46,12 +92,129 @@ type trustClassValue struct {
 	Reserved uint32
 }
 
-const trustHigher = 2
+// Exact ABI of jclass_srcproof. Only the native source BPF producer may
+// publish this record; the agent's URL and callback digest cannot create it.
+type sourceProofValue struct {
+	Attempt        uint64
+	SourceSequence uint64
+	Klass          uint64
+	ConstantPool   uint64
+	BackingInode   uint64
+	BackingDev     uint32
+	SourceLength   uint32
+	FinalLength    uint32
+	BackingReads   uint32
+	BackingRole    uint32
+	ProofFlags     uint32
+	SourceMode     uint8
+	Invalid        uint8
+	Reserved       uint16
+	Padding        uint32
+}
+
+const (
+	sourceStored   = 1
+	sourceDeflated = 2
+	sourceLower    = 1
+)
+
+const (
+	proofRead uint32 = 1 << iota
+	proofDecode
+	proofCallback
+	proofSubmitted
+	proofParser
+	proofFactory
+	proofDictionary
+	proofTransform
+	proofAgentOutput
+)
+
+const (
+	trustLower  = 1
+	trustHigher = 2
+)
+
+const (
+	MissingEvidenceRestrict uint32 = iota
+	MissingEvidenceIgnore
+)
 
 type trustBinding struct {
-	backend  *TrustBackend
-	target   trustTargetKey
-	promoted map[trustClassKey]struct{}
+	backend   *TrustBackend
+	target    trustTargetKey
+	published map[trustClassKey]struct{}
+	native    *nativeCollector
+}
+
+// classSubmissionWitness requires the kernel's callback, submission and
+// ClassPrepare records for this exact process execution and generation. A
+// changed submission is reported separately: this witness does not prove the
+// final JVM parser bytes or the source of the callback bytes.
+func classSubmissionWitness(backend *TrustBackend, e ClassEvidence,
+	callbackLen uint32) (classStageValue, bool) {
+	if backend == nil || backend.ClassStage == nil || backend.ClassIDs == nil ||
+		e.Identity.PID == 0 || e.Identity.ExecKtime == 0 ||
+		e.Identity.Generation == 0 || e.Identity.DefiningTID == 0 ||
+		callbackLen == 0 {
+		return classStageValue{}, false
+	}
+	identityKey := classIdentityKey{
+		TGID: e.Identity.PID, ExecKtime: e.Identity.ExecKtime,
+		LoaderID: e.Identity.LoaderID, Generation: e.Identity.Generation,
+	}
+	var identity classIdentityValue
+	if err := backend.ClassIDs.Lookup(&identityKey, &identity); err != nil ||
+		identity.Invalid != 0 || identity.Published != 1 ||
+		identity.DefiningTID == 0 ||
+		identity.DefiningNsTID != e.Identity.DefiningTID {
+		return classStageValue{}, false
+	}
+	stageKey := classStageKey{
+		TGID: e.Identity.PID, TID: identity.DefiningTID,
+		ExecKtime: e.Identity.ExecKtime, LoaderID: e.Identity.LoaderID,
+		Generation: e.Identity.Generation,
+	}
+	var stage classStageValue
+	if err := backend.ClassStage.Lookup(&stageKey, &stage); err != nil ||
+		stage.Invalid != 0 || stage.Stage != 3 ||
+		stage.LoadKind != e.LoadKind ||
+		stage.CallbackAddr == 0 || stage.SubmittedAddr == 0 ||
+		stage.CallbackLen != callbackLen || stage.SubmittedLen == 0 ||
+		stage.CallbackSubmittedEqual > 1 {
+		return classStageValue{}, false
+	}
+	return stage, true
+}
+
+func classSourceProofWitness(backend *TrustBackend, e ClassEvidence,
+	stage classStageValue) bool {
+	if backend == nil || backend.SourceProof == nil {
+		return false
+	}
+	key := trustClassKey{TGID: e.Identity.PID,
+		ExecKtime: e.Identity.ExecKtime, LoaderID: e.Identity.LoaderID,
+		Generation: e.Identity.Generation}
+	var proof sourceProofValue
+	if err := backend.SourceProof.Lookup(&key, &proof); err != nil {
+		return false
+	}
+	flags := proofRead | proofCallback | proofSubmitted |
+		proofParser | proofFactory | proofDictionary
+	if proof.SourceMode == sourceDeflated {
+		flags |= proofDecode
+	}
+	if stage.CallbackSubmittedEqual == 0 {
+		flags |= proofTransform | proofAgentOutput
+	}
+	return proof.Invalid == 0 && proof.Reserved == 0 &&
+		(proof.SourceMode == sourceStored || proof.SourceMode == sourceDeflated) &&
+		proof.BackingRole == sourceLower && proof.BackingInode != 0 &&
+		proof.BackingDev != 0 && proof.BackingReads != 0 &&
+		proof.Attempt != 0 && proof.SourceSequence != 0 &&
+		proof.Klass != 0 && proof.ConstantPool != 0 &&
+		proof.SourceLength == stage.CallbackLen &&
+		proof.FinalLength == stage.SubmittedLen && proof.ProofFlags == flags
 }
 
 // prepareTrust runs only for a fresh startup connection after the marker and
@@ -63,8 +226,11 @@ func (c *session) prepareTrust(p Policy) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.startup || c.execKtime == 0 || c.pid == 0 || c.startTicks == 0 ||
+	if !c.startup || !c.gcEvents || c.execKtime == 0 || c.pid == 0 || c.startTicks == 0 ||
 		p.Trust.Targets == nil || p.Trust.Classes == nil ||
+		p.Trust.SourceProof == nil ||
+		p.Trust.ClassStage == nil ||
+		p.Trust.ClassIDs == nil ||
 		processExecKtime(c.pid) != c.execKtime {
 		return errors.New("Java trust enrollment lacks a fresh exact JVM execution")
 	}
@@ -78,29 +244,42 @@ func (c *session) prepareTrust(p Policy) error {
 		return fmt.Errorf("Java trust policy %d is already enrolled", p.ID)
 	}
 	key := trustTargetKey{TGID: c.pid, ExecKtime: c.execKtime}
-	value := trustTargetValue{Armed: 1}
+	if p.Trust.MissingEvidence != MissingEvidenceRestrict &&
+		p.Trust.MissingEvidence != MissingEvidenceIgnore {
+		return errors.New("unsupported Java missing-evidence behavior")
+	}
+	value := trustTargetValue{
+		Armed: 1, MissingEvidence: p.Trust.MissingEvidence,
+	}
+	native, err := startNativeCollector(c.pid, c.startTicks,
+		c.execKtime, p.Trust)
+	if err != nil {
+		return fmt.Errorf("prepare exact Java native source collector: %w", err)
+	}
 	if err := p.Trust.Targets.Update(&key, &value, ebpf.UpdateNoExist); err != nil {
+		_ = native.Close()
 		return fmt.Errorf("arm exact Java trust target: %w", err)
 	}
 	if start, err := processStartTicks(int(c.pid)); err != nil ||
 		start != c.startTicks || processExecKtime(c.pid) != c.execKtime {
 		_ = p.Trust.Targets.Delete(&key)
+		_ = native.Close()
 		return errors.New("Java trust enrollment process identity changed while arming")
 	}
 	c.trust[p.ID] = &trustBinding{
 		backend: p.Trust, target: key,
-		promoted: make(map[trustClassKey]struct{}),
+		published: make(map[trustClassKey]struct{}),
+		native:    native,
 	}
 	return nil
 }
 
-// promoteTrust never uses a claimed URL by itself. Unknown and rejected
-// sources remain absent from jtrust_classes and are lower at the LSM hook.
-func (c *session) promoteTrust(def classDefinition) error {
+// publishTrust keeps a proven lower definition distinct from missing evidence.
+// A higher record additionally requires the complete source/final byte chain;
+// a claimed URL or a verifier's later read cannot create that chain.
+func (c *session) publishTrust(def classDefinition) error {
 	e := def.evidence
-	if e.LoadKind != ClassLoadInitial || !e.DefinitionPublished ||
-		e.SourceKind != ClassSourceURL ||
-		e.SourceLoaderKind != ClassLoaderSystem || e.SourceURL == "" {
+	if e.LoadKind != ClassLoadInitial || !e.DefinitionPublished {
 		return nil
 	}
 	c.mu.Lock()
@@ -109,33 +288,89 @@ func (c *session) promoteTrust(def classDefinition) error {
 		return nil
 	}
 	for _, binding := range c.trust {
-		approved := false
-		for _, artifact := range binding.backend.TrustedArtifacts {
-			if e.SourceURL == "file:"+artifact {
-				approved = true
-				break
-			}
-		}
-		if !approved {
+		stage, witnessed := classSubmissionWitness(binding.backend, e,
+			def.callbackLen)
+		if !witnessed {
 			continue
 		}
-		path, err := readOnlySourcePath(c.pid, c.startTicks,
-			c.execKtime, e.SourceURL)
-		if err != nil || path == "" {
+		candidate := e
+		if candidate.Origin == OriginUnresolved &&
+			classSourceProofWitness(binding.backend, e, stage) {
+			candidate.Origin = OriginReadOnlyImageData
+			candidate.BackingDataVerified = true
+			candidate.SourceBytesBound = true
+			candidate.FinalBytesBound = true
+			candidate.AgentTransformed = stage.CallbackSubmittedEqual == 0
+			candidate.AgentTransformVerified = candidate.AgentTransformed
+		}
+		classification := ClassifyClass(candidate).Trust
+		if classification == TrustUnknown {
 			continue
 		}
 		key := trustClassKey{
 			TGID: c.pid, ExecKtime: c.execKtime,
 			LoaderID: e.Identity.LoaderID, Generation: e.Identity.Generation,
 		}
-		if _, exists := binding.promoted[key]; exists {
+		if _, exists := binding.published[key]; exists {
 			continue
 		}
-		value := trustClassValue{Trust: trustHigher}
+		value := trustClassValue{Trust: trustLower}
+		if classification == TrustHigher {
+			value.Trust = trustHigher
+		}
 		if err := binding.backend.Classes.Update(&key, &value, ebpf.UpdateNoExist); err != nil {
 			return fmt.Errorf("publish exact Java class trust: %w", err)
 		}
-		binding.promoted[key] = struct{}{}
+		binding.published[key] = struct{}{}
+	}
+	return nil
+}
+
+func (c *session) hasTrustPolicies() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.trust) != 0 && !c.trustPoison
+}
+
+func (c *session) hasPublishedTrust(def classDefinition) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := trustClassKey{TGID: c.pid, ExecKtime: c.execKtime,
+		LoaderID:   def.evidence.Identity.LoaderID,
+		Generation: def.evidence.Identity.Generation}
+	for _, binding := range c.trust {
+		if _, ok := binding.published[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// ClassPrepare can precede the enclosing native define return. Retry only
+// this bounded set of definitions until their complete kernel proof arrives.
+// Expiry leaves them unknown; no incomplete record can become higher trust.
+func (c *session) retryPendingTrust() error {
+	checked := 0
+	for generation, deadline := range c.trustPending {
+		if checked == 64 {
+			break
+		}
+		checked++
+		if time.Now().After(deadline) || !c.hasTrustPolicies() {
+			delete(c.trustPending, generation)
+			continue
+		}
+		def, ok := c.classes[generation]
+		if !ok || !def.evidence.DefinitionPublished {
+			delete(c.trustPending, generation)
+			continue
+		}
+		if err := c.publishTrust(def); err != nil {
+			return err
+		}
+		if c.hasPublishedTrust(def) {
+			delete(c.trustPending, generation)
+		}
 	}
 	return nil
 }
@@ -155,9 +390,13 @@ func (c *session) poisonTrust() {
 
 func (c *session) demoteTrustLocked() {
 	for _, binding := range c.trust {
-		for key := range binding.promoted {
+		if binding.native != nil {
+			_ = binding.native.Close()
+			binding.native = nil
+		}
+		for key := range binding.published {
 			_ = binding.backend.Classes.Delete(&key)
-			delete(binding.promoted, key)
+			delete(binding.published, key)
 		}
 	}
 }
@@ -169,8 +408,11 @@ func (c *session) removeTrust(id uint32) {
 	if binding == nil {
 		return
 	}
-	for key := range binding.promoted {
+	for key := range binding.published {
 		_ = binding.backend.Classes.Delete(&key)
+	}
+	if binding.native != nil {
+		_ = binding.native.Close()
 	}
 	_ = binding.backend.Targets.Delete(&binding.target)
 	delete(c.trust, id)

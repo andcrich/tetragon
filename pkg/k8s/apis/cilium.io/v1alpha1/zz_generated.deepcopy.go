@@ -254,10 +254,6 @@ func (in *JavaSpec) DeepCopyInto(out *JavaSpec) {
 func (in *JavaTrust) DeepCopyInto(out *JavaTrust) {
 	*out = *in
 	in.LowerTrust.DeepCopyInto(&out.LowerTrust)
-	if in.TrustedArtifacts != nil {
-		out.TrustedArtifacts = make([]JavaTrustedArtifact, len(in.TrustedArtifacts))
-		copy(out.TrustedArtifacts, in.TrustedArtifacts)
-	}
 }
 
 func (in *JavaTrust) DeepCopy() *JavaTrust {

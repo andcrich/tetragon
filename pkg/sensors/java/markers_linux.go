@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/cilium/ebpf/btf"
+
 	"github.com/cilium/tetragon/pkg/config"
 	"github.com/cilium/tetragon/pkg/option"
 	"github.com/cilium/tetragon/pkg/sensors"
@@ -75,12 +77,52 @@ func javaTrustForkPrograms(policy tracingpolicy.TracingPolicy) []*program.Progra
 	return progs
 }
 
+// javaSourceRolePrograms observes the data file behind a single staged read.
+// A positive lower-layer result is only backing evidence, not class trust.
+func javaSourceRolePrograms(policy tracingpolicy.TracingPolicy) ([]*program.Program, *program.Map, error) {
+	kernel, err := btf.LoadKernelSpec()
+	if err != nil {
+		return nil, nil, fmt.Errorf("Java source kernel BTF: %w", err)
+	}
+	var extra []*btf.Spec
+	var overlay *btf.Struct
+	if err := kernel.TypeByName("ovl_fs", &overlay); err != nil {
+		module, err := btf.LoadKernelModuleSpec("overlay")
+		if err != nil {
+			return nil, nil, fmt.Errorf("Java source OverlayFS BTF: %w", err)
+		}
+		extra = []*btf.Spec{module}
+	}
+	object := filepath.Join(option.Config.HubbleLib, "bpf_java_source_role_v61.o")
+	type roleProbe struct {
+		attach, section, name, kind string
+	}
+	var progs []*program.Program
+	for _, hook := range []roleProbe{
+		{"syscalls/sys_enter_pread64", "tracepoint/syscalls/sys_enter_pread64", "java_source_pread_enter", "java_source_role_tp"},
+		{"vfs_read", "fentry/vfs_read", "java_source_vfs_read", "java_source_role_tracing"},
+		{"backing_file_read_iter", "fexit/backing_file_read_iter", "java_source_backing_read", "java_source_role_tracing"},
+		{"syscalls/sys_exit_pread64", "tracepoint/syscalls/sys_exit_pread64", "java_source_pread_exit", "java_source_role_tp"},
+	} {
+		prog := program.Builder(object, hook.attach, hook.section,
+			hook.name, hook.kind).SetPolicy(policy.TpName())
+		prog.KernelTypes = kernel
+		prog.ExtraRelocationTargets = extra
+		progs = append(progs, prog)
+	}
+	return progs, program.MapBuilderPolicy("java_source_reads", progs...), nil
+}
+
 type javaMarkerProbe struct{}
 type javaTrustTraceProbe struct{}
+type javaSourceRoleTraceProbe struct{}
+type javaSourceRoleTracepointProbe struct{}
 
 func init() {
 	sensors.RegisterProbeType("java_marker", javaMarkerProbe{})
 	sensors.RegisterProbeType("java_trust_trace", javaTrustTraceProbe{})
+	sensors.RegisterProbeType("java_source_role_tracing", javaSourceRoleTraceProbe{})
+	sensors.RegisterProbeType("java_source_role_tp", javaSourceRoleTracepointProbe{})
 }
 
 func (javaMarkerProbe) LoadProbe(args sensors.LoadProbeArgs) error {
@@ -89,4 +131,12 @@ func (javaMarkerProbe) LoadProbe(args sensors.LoadProbeArgs) error {
 
 func (javaTrustTraceProbe) LoadProbe(args sensors.LoadProbeArgs) error {
 	return program.LoadTracingProgram(args.BPFDir, args.Load, args.Maps, args.Verbose)
+}
+
+func (javaSourceRoleTraceProbe) LoadProbe(args sensors.LoadProbeArgs) error {
+	return program.LoadTracingProgram(args.BPFDir, args.Load, args.Maps, args.Verbose)
+}
+
+func (javaSourceRoleTracepointProbe) LoadProbe(args sensors.LoadProbeArgs) error {
+	return program.LoadTracepointProgram(args.BPFDir, args.Load, args.Maps, args.Verbose)
 }

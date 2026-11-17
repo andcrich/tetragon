@@ -8,8 +8,20 @@ import (
 	"path"
 	"strings"
 
+	"github.com/cilium/tetragon/pkg/javaagent"
 	api "github.com/cilium/tetragon/pkg/k8s/apis/cilium.io/v1alpha1"
 )
+
+func missingEvidenceMode(value string) (uint32, error) {
+	switch value {
+	case "", "Restrict":
+		return javaagent.MissingEvidenceRestrict, nil
+	case "Ignore":
+		return javaagent.MissingEvidenceIgnore, nil
+	default:
+		return 0, fmt.Errorf("Java missingEvidence %q is unsupported", value)
+	}
+}
 
 // validateTrustRestrictions checks the policy before any future provenance
 // backend attempts to load it. This validation does not enable enforcement.
@@ -51,26 +63,6 @@ func validateTrustRestrictions(r api.JavaRestrictions) error {
 				return fmt.Errorf("Java lower-trust files[%d].access %q is unsupported", i, access)
 			}
 		}
-	}
-	return nil
-}
-
-func validateTrustedArtifacts(artifacts []api.JavaTrustedArtifact) error {
-	if len(artifacts) > 32 {
-		return fmt.Errorf("Java trust has more than 32 trusted artifacts")
-	}
-	seen := make(map[string]struct{}, len(artifacts))
-	for i, artifact := range artifacts {
-		if !strings.HasPrefix(artifact.Path, "/") ||
-			path.Clean(artifact.Path) != artifact.Path ||
-			strings.ContainsRune(artifact.Path, '\x00') ||
-			len("file:")+len(artifact.Path) > 4096 {
-			return fmt.Errorf("Java trustedArtifacts[%d].path must be absolute and canonical", i)
-		}
-		if _, exists := seen[artifact.Path]; exists {
-			return fmt.Errorf("Java trustedArtifacts[%d].path is duplicated", i)
-		}
-		seen[artifact.Path] = struct{}{}
 	}
 	return nil
 }

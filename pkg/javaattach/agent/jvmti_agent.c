@@ -21,6 +21,7 @@
 #include <errno.h>
 
 #include "proto.h"
+#include "sha256.h"
 #include "tetragonhook.h"
 
 #define MAX_HOOKS 1024
@@ -116,6 +117,28 @@ static _Thread_local scope_frame g_scope_frames[MAX_SCOPE_FRAMES];
 static _Thread_local uint32_t g_scope_depth;
 static int g_startup_initializing;
 static int g_trace_transforms;
+static int g_gc_events_available;
+
+/* GC events run while the JVM is stopped. This marker makes no JNI or JVMTI
+ * calls; the kernel source collector invalidates object-address tokens.
+ */
+__attribute__((noinline, used, visibility("default")))
+void tg_java_gc_transition(uint32_t stage)
+{
+	__asm__ __volatile__("" : : "r"(stage) : "memory");
+}
+
+static void JNICALL garbage_collection_start(jvmtiEnv *jvmti)
+{
+	(void)jvmti;
+	tg_java_gc_transition(1);
+}
+
+static void JNICALL garbage_collection_finish(jvmtiEnv *jvmti)
+{
+	(void)jvmti;
+	tg_java_gc_transition(2);
+}
 
 /* The kernel probe observes this call synchronously on the current JVM task.
  * Loader and generation identify the method's class callback without waiting
@@ -145,6 +168,22 @@ void tg_java_class_bytes_transition(uint32_t stage, uint64_t loader_id,
 	__asm__ __volatile__("" : : "r"(stage), "r"(loader_id),
 		     "r"(generation), "r"(kind_and_ns_tid), "r"(bytes),
 			     "r"(len) : "memory");
+}
+
+/* This marker is reached only after this agent has successfully applied its
+ * own bytecode transform. The kernel still checks the original source and
+ * final JVM parser bytes before it can accept the transformed definition.
+ */
+__attribute__((noinline, used, visibility("default")))
+void tg_java_transform_transition(uint64_t loader_id, uint64_t generation,
+				  const unsigned char *input,
+				  uint32_t input_len,
+				  const unsigned char *output,
+				  uint32_t output_len)
+{
+	__asm__ __volatile__("" : : "r"(loader_id), "r"(generation),
+			     "r"(input), "r"(input_len), "r"(output),
+			     "r"(output_len) : "memory");
 }
 
 /* ClassPrepare is a separate witness. Its uprobe may mark a matching
@@ -325,22 +364,28 @@ static int emit_def(method_match *m)
 }
 
 static void emit_class_def(uint64_t loader_id, uint64_t generation,
-			   uint16_t load_kind, const char *name, uint32_t byte_len)
+			   uint16_t load_kind, const char *name,
+			   const unsigned char *bytes, uint32_t byte_len)
 {
 	size_t cl = name ? strlen(name) : 0;
 	if (cl > MAX_CLASS_NAME || cl > UINT16_MAX) {
 		atomic_fetch_add(&g_ring->dropped_defs, 1);
 		return;
 	}
-	unsigned char p[24 + MAX_CLASS_NAME] = {0};
+	unsigned char p[56 + MAX_CLASS_NAME] = {0};
 	wr64(p, loader_id);
 	wr64(p + 8, generation);
 	wr32(p + 16, byte_len);
 	wr16(p + 20, (uint16_t)cl);
 	wr16(p + 22, load_kind);
+	/* A digest is only a byte identity witness. It cannot prove that the JVM
+	 * read those bytes from any particular file or mount.
+	 */
+	if (bytes && byte_len <= 128 * 1024)
+		tg_sha256(bytes, byte_len, p + 24);
 	if (cl)
-		memcpy(p + 24, name, cl);
-	(void)ring_write(TG_REC_CLASS_DEF, p, (uint32_t)(24 + cl));
+		memcpy(p + 56, name, cl);
+	(void)ring_write(TG_REC_CLASS_DEF, p, (uint32_t)(56 + cl));
 }
 
 /* Caller holds g_lock, including when called by the source worker. A full
@@ -2104,7 +2149,8 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 					: TG_CLASS_LOAD_INITIAL;
 	uint64_t kind_and_ns_tid = ((uint64_t)(uint32_t)tid << 32) |
 				   load_kind;
-	emit_class_def(loader_id, generation, load_kind, name, (uint32_t)len);
+	emit_class_def(loader_id, generation, load_kind, name, bytes,
+		       (uint32_t)len);
 	queue_source_claim(jni, loader_id, generation, loader, domain);
 	if (load_kind == TG_CLASS_LOAD_INITIAL)
 		remember_pending_class(loader_id, generation, name,
@@ -2145,6 +2191,10 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 			"generation=%llu rc=%d applied=%d\n",
 			name, (unsigned long long)loader_id,
 			(unsigned long long)generation, rc, applied);
+	if (applied)
+		tg_java_transform_transition(loader_id, generation, bytes,
+					     (uint32_t)len, submitted,
+					     submitted_len);
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED, loader_id,
 				       generation, kind_and_ns_tid, submitted,
 				       submitted_len);
@@ -2444,7 +2494,9 @@ static int request_capabilities(void)
 	if (!available.can_generate_all_class_hook_events ||
 	    !available.can_retransform_classes ||
 	    !available.can_generate_frame_pop_events ||
-	    !available.can_tag_objects) {
+	    !available.can_tag_objects ||
+	    (g_gc_events_available &&
+	     !available.can_generate_garbage_collection_events)) {
 		fprintf(stderr,
 			"tetragon-jvmti: unavailable capabilities: class_hook=%u "
 			"retransform=%u frame_pop=%u tag_objects=%u\n",
@@ -2459,6 +2511,8 @@ static int request_capabilities(void)
 	requested.can_retransform_classes = 1;
 	requested.can_generate_frame_pop_events = 1;
 	requested.can_tag_objects = 1;
+	if (g_gc_events_available)
+		requested.can_generate_garbage_collection_events = 1;
 	err = (*g_jvmti)->AddCapabilities(g_jvmti, &requested);
 	if (err != JVMTI_ERROR_NONE) {
 		fprintf(stderr, "tetragon-jvmti: AddCapabilities failed %d\n",
@@ -2509,6 +2563,11 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 		fprintf(stderr, "tetragon-jvmti: GetEnv failed\n");
 		return JNI_ERR;
 	}
+	jvmtiCapabilities potential = {0};
+	if ((*g_jvmti)->GetPotentialCapabilities(g_jvmti, &potential) ==
+	    JVMTI_ERROR_NONE)
+		g_gc_events_available =
+		    potential.can_generate_garbage_collection_events != 0;
 	int control_fd = connect_control(options);
 	if (control_fd < 0) {
 		fprintf(stderr, "tetragon-jvmti: connect failed for %s: %s\n",
@@ -2533,8 +2592,8 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 		version_len = 255;
 	unsigned char packet[8 + 4 + 2 + 255] = {0};
 	wr16(packet, TG_MSG_HELLO);
-	if (startup)
-		wr16(packet + 2, TG_HELLO_STARTUP);
+	wr16(packet + 2, (startup ? TG_HELLO_STARTUP : 0) |
+			 (g_gc_events_available ? TG_HELLO_GC_EVENTS : 0));
 	wr32(packet + 4, 0);
 	wr32(packet + 8, TG_PROTO_VERSION);
 	wr16(packet + 12, (uint16_t)version_len);
@@ -2610,6 +2669,10 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	callbacks.ClassFileLoadHook = class_file_load_hook;
 	callbacks.ClassPrepare = class_prepare;
 	callbacks.FramePop = scope_frame_pop;
+	if (g_gc_events_available) {
+		callbacks.GarbageCollectionStart = garbage_collection_start;
+		callbacks.GarbageCollectionFinish = garbage_collection_finish;
+	}
 	if (startup)
 		callbacks.VMInit = startup_vm_init;
 	jerr = (*g_jvmti)->SetEventCallbacks(g_jvmti, &callbacks,
@@ -2641,6 +2704,26 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 			"tetragon-jvmti: enable frame pop hook failed %d\n",
 			jerr);
 		return JNI_ERR;
+	}
+	if (g_gc_events_available) {
+		jerr = (*g_jvmti)->SetEventNotificationMode(
+		    g_jvmti, JVMTI_ENABLE,
+		    JVMTI_EVENT_GARBAGE_COLLECTION_START, NULL);
+		if (jerr != JVMTI_ERROR_NONE) {
+			fprintf(stderr,
+				"tetragon-jvmti: enable GC start failed %d\n",
+				jerr);
+			return JNI_ERR;
+		}
+		jerr = (*g_jvmti)->SetEventNotificationMode(
+		    g_jvmti, JVMTI_ENABLE,
+		    JVMTI_EVENT_GARBAGE_COLLECTION_FINISH, NULL);
+		if (jerr != JVMTI_ERROR_NONE) {
+			fprintf(stderr,
+				"tetragon-jvmti: enable GC finish failed %d\n",
+				jerr);
+			return JNI_ERR;
+		}
 	}
 	if (startup) {
 		jerr = (*g_jvmti)->SetEventNotificationMode(

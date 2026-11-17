@@ -6,8 +6,28 @@ package java
 import (
 	"testing"
 
+	"github.com/cilium/tetragon/pkg/javaagent"
 	api "github.com/cilium/tetragon/pkg/k8s/apis/cilium.io/v1alpha1"
 )
+
+func TestMissingEvidenceMode(t *testing.T) {
+	for _, tc := range []struct {
+		policy string
+		mode   uint32
+	}{
+		{"", javaagent.MissingEvidenceRestrict},
+		{"Restrict", javaagent.MissingEvidenceRestrict},
+		{"Ignore", javaagent.MissingEvidenceIgnore},
+	} {
+		mode, err := missingEvidenceMode(tc.policy)
+		if err != nil || mode != tc.mode {
+			t.Fatalf("missingEvidence %q: mode=%d err=%v", tc.policy, mode, err)
+		}
+	}
+	if _, err := missingEvidenceMode("AllowAsTrusted"); err == nil {
+		t.Fatal("unsupported missing-evidence behavior accepted")
+	}
+}
 
 func TestValidateTrustRestrictions(t *testing.T) {
 	base := api.JavaRestrictions{Action: "Deny", Files: []api.JavaFileRule{{
