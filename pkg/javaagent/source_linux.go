@@ -138,21 +138,36 @@ func (r sourceRoleReaderAt) ReadAt(dst []byte, off int64) (int, error) {
 }
 
 func (r sourceRoleReaderAt) readChunk(dst []byte, off int64) (int, error) {
+	n, role, err := r.readChunkRole(dst, off)
+	if err != nil {
+		return 0, err
+	}
+	if role != sourceRoleLower {
+		return 0, errors.New("Java source is not on read-only lower backing")
+	}
+	return n, nil
+}
+
+const sourceRoleUpper = 2
+
+// readChunkRole reports the actual OverlayFS data layer for one pinned-file
+// read. An unsupported mount or incomplete kernel observation returns error.
+func (r sourceRoleReaderAt) readChunkRole(dst []byte, off int64) (int, uint32, error) {
 	if len(dst) == 0 || len(dst) > sourceReadChunk || off < 0 ||
 		r.file.Fd() > math.MaxInt32 {
-		return 0, errors.New("invalid Java source verifier chunk")
+		return 0, 0, errors.New("invalid Java source verifier chunk")
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	key := sourceReadKey{TGID: uint32(os.Getpid()), TID: uint32(unix.Gettid())}
 	nonce := sourceReadNonce.Add(1)
 	if nonce == 0 {
-		return 0, errors.New("Java source verifier nonce exhausted")
+		return 0, 0, errors.New("Java source verifier nonce exhausted")
 	}
 	value := sourceReadValue{FD: int32(r.file.Fd()), Length: uint32(len(dst)),
 		Offset: uint64(off), Nonce: nonce}
 	if err := r.reads.Update(&key, &value, ebpf.UpdateNoExist); err != nil {
-		return 0, fmt.Errorf("stage Java source read: %w", err)
+		return 0, 0, fmt.Errorf("stage Java source read: %w", err)
 	}
 	n, readErr := unix.Pread(int(r.file.Fd()), dst, off)
 	var observed sourceReadValue
@@ -160,18 +175,57 @@ func (r sourceRoleReaderAt) readChunk(dst []byte, off int64) (int, error) {
 	deleteErr := r.reads.Delete(&key)
 	if readErr != nil || lookupErr != nil || deleteErr != nil ||
 		observed.Nonce != nonce || observed.Complete != 1 ||
-		observed.Invalid != 0 || observed.Role != sourceRoleLower ||
+		observed.Invalid != 0 ||
+		(observed.Role != sourceRoleLower && observed.Role != sourceRoleUpper) ||
 		observed.Result != int64(len(dst)) || n != len(dst) {
-		return 0, fmt.Errorf("Java source lower-layer read unproven: read=%v lookup=%v cleanup=%v", readErr, lookupErr, deleteErr)
+		return 0, 0, fmt.Errorf("Java source backing read unproven: read=%v lookup=%v cleanup=%v", readErr, lookupErr, deleteErr)
 	}
-	return n, nil
+	return n, observed.Role, nil
+}
+
+// sourceArtifactRole checks the backing of the artifact named by this
+// initial class definition's JVM source claim. The policy's loader-origin
+// profile accepts the claim after its callback digest matches one entry in
+// the read-only JAR. This does not attest the later JVM parser bytes.
+func sourceArtifactRole(pid uint32, startTicks, execKtime uint64,
+	sourceURL, className string, callbackLen uint32, digest [32]byte,
+	reads *ebpf.Map) (ClassOrigin, error) {
+	if reads == nil {
+		return OriginUnresolved, errors.New("Java source role map unavailable")
+	}
+	file, err := openSourceCandidate(pid, startTicks, execKtime, sourceURL)
+	if err != nil {
+		return OriginUnresolved, err
+	}
+	defer file.Close()
+	var byteAtZero [1]byte
+	_, role, err := (sourceRoleReaderAt{file: file, reads: reads}).readChunkRole(byteAtZero[:], 0)
+	if err != nil {
+		return OriginUnresolved, err
+	}
+	switch role {
+	case sourceRoleLower:
+		var stat unix.Stat_t
+		if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+			return OriginUnresolved, err
+		}
+		if !archiveClassMatches(sourceRoleReaderAt{file: file, reads: reads},
+			stat.Size, className, callbackLen, digest) {
+			return OriginUnresolved, errors.New("JVM class callback does not match read-only JAR entry")
+		}
+		return OriginReadOnlyImageData, nil
+	case sourceRoleUpper:
+		return OriginWritableData, nil
+	default:
+		return OriginUnresolved, errors.New("Java source backing role unsupported")
+	}
 }
 
 // archiveClassMatches compares callback bytes with one canonical class entry
 // through the supplied ReaderAt. A matching digest does not itself prove that
 // the JVM loaded its bytes from this artifact or that final bytes survived.
 func archiveClassMatches(reader io.ReaderAt, size int64, className string, callbackLen uint32, digest [32]byte) bool {
-	if reader == nil || callbackLen == 0 || callbackLen > 128*1024 ||
+	if reader == nil || callbackLen == 0 || callbackLen > 64*1024*1024 ||
 		className == "" || path.IsAbs(className) ||
 		path.Clean(className) != className || strings.Contains(className, "\\") ||
 		digest == ([32]byte{}) {

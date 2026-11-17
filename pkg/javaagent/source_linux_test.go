@@ -7,6 +7,7 @@ package javaagent
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"os"
 	"path/filepath"
@@ -61,5 +62,41 @@ func TestArchiveClassMatchesExactCallbackBytes(t *testing.T) {
 				t.Fatal("unproven class accepted")
 			}
 		})
+	}
+}
+
+func TestArchiveClassMatchesLargeStreamWithoutBPFClassBuffer(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "large.jar")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(file)
+	entry, err := writer.Create("a/Large.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	classBytes := bytes.Repeat([]byte("bounded stream"), 16384)
+	if _, err := entry.Write(classBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file, err = os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(classBytes)
+	if !archiveClassMatches(file, stat.Size(), "a/Large", uint32(len(classBytes)), digest) {
+		t.Fatal("large class stream rejected")
 	}
 }

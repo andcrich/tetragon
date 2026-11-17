@@ -16,13 +16,13 @@ import (
 )
 
 // TrustBackend is a policy-scoped, bounded startup profile. The maps are
-// created by the Java sensor, not by the agent. A CodeSource URL is only a
-// claim; higher trust requires source, byte-transition, and publication proof
-// for this exact class definition, regardless of its loader or path.
+// created by the Java sensor, not by the agent. The exact native source path
+// and the loader-origin source path publish distinct proof modes.
 type TrustBackend struct {
 	Targets          *ebpf.Map
 	Classes          *ebpf.Map
 	SourceProof      *ebpf.Map
+	SourceReads      *ebpf.Map
 	ClassStage       *ebpf.Map
 	ClassIDs         *ebpf.Map
 	NativeObjectPath string
@@ -144,10 +144,11 @@ const (
 )
 
 type trustBinding struct {
-	backend   *TrustBackend
-	target    trustTargetKey
-	published map[trustClassKey]struct{}
-	native    *nativeCollector
+	backend         *TrustBackend
+	target          trustTargetKey
+	published       map[trustClassKey]struct{}
+	native          *nativeCollector
+	sourceDiagCount uint32
 }
 
 // classSubmissionWitness requires the kernel's callback, submission and
@@ -233,6 +234,7 @@ func (c *session) prepareTrust(p Policy) error {
 	if !c.startup || !c.gcEvents || c.execKtime == 0 || c.pid == 0 || c.startTicks == 0 ||
 		p.Trust.Targets == nil || p.Trust.Classes == nil ||
 		p.Trust.SourceProof == nil ||
+		p.Trust.SourceReads == nil ||
 		p.Trust.ClassStage == nil ||
 		p.Trust.ClassIDs == nil ||
 		processExecKtime(c.pid) != c.execKtime {
@@ -279,8 +281,9 @@ func (c *session) prepareTrust(p Policy) error {
 }
 
 // publishTrust keeps a proven lower definition distinct from missing evidence.
-// A higher record additionally requires the complete source/final byte chain;
-// a claimed URL or a verifier's later read cannot create that chain.
+// The loader-origin profile uses its JAR source claim only after a separate
+// read establishes the artifact's actual backing role. It does not claim the
+// exact byte chain required by the native source profile.
 func (c *session) publishTrust(def classDefinition) error {
 	e := def.evidence
 	if e.LoadKind != ClassLoadInitial || !e.DefinitionPublished {
@@ -306,6 +309,34 @@ func (c *session) publishTrust(def classDefinition) error {
 			candidate.FinalBytesBound = true
 			candidate.AgentTransformed = stage.CallbackSubmittedEqual == 0
 			candidate.AgentTransformVerified = candidate.AgentTransformed
+		}
+		if candidate.Origin == OriginUnresolved &&
+			e.SourceKind == ClassSourceURL {
+			origin, err := sourceArtifactRole(c.pid, c.startTicks,
+				c.execKtime, e.SourceURL, def.name, def.callbackLen,
+				e.CallbackDigest, binding.backend.SourceReads)
+			if err == nil {
+				candidate.Origin = origin
+				if origin == OriginReadOnlyImageData {
+					candidate.LoaderSourceVerified = true
+					candidate.TrustedAgentSubmission = true
+					candidate.AgentTransformed = stage.CallbackSubmittedEqual == 0
+				}
+				if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" &&
+					binding.sourceDiagCount < 256 {
+					binding.sourceDiagCount++
+					logger.GetLogger().Info("Java loader source backing observed",
+						"pid", c.pid, "generation", e.Identity.Generation,
+						"origin", origin)
+				}
+			} else if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+				if binding.sourceDiagCount < 256 {
+					binding.sourceDiagCount++
+					logger.GetLogger().Info("Java loader source remains unknown",
+						"pid", c.pid, "generation", e.Identity.Generation,
+						"error", err)
+				}
+			}
 		}
 		classification := ClassifyClass(candidate).Trust
 		if classification == TrustUnknown {

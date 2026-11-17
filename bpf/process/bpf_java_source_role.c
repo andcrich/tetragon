@@ -13,8 +13,9 @@ char _license[] __attribute__((section("license"), used)) = "Dual BSD/GPL";
 
 /* One userspace verifier read on one Tetragon task. Userspace creates this
  * record immediately before pread64 and deletes it immediately after checking
- * completion. This proves only the backing of that read; class provenance
- * requires a separate exact byte/definition join.
+ * completion. This proves the data layer of that pinned artifact read. The
+ * class-to-artifact relationship is established separately by the supported
+ * JVM loader profile, not by this read alone.
  */
 struct java_source_read_key {
 	__u32 tgid;
@@ -116,7 +117,8 @@ int BPF_PROG(java_source_backing_read, struct file *data,
 	int role = java_backing_role((struct file *)read->outer_file, data);
 	__u64 inode = BPF_CORE_READ(data, f_inode, i_ino);
 	__u32 dev = BPF_CORE_READ(data, f_inode, i_sb, s_dev);
-	if (role != JAVA_SOURCE_ROLE_LOWER || !inode || !dev ||
+	if ((role != JAVA_SOURCE_ROLE_LOWER &&
+	     role != JAVA_SOURCE_ROLE_UPPER) || !inode || !dev ||
 	    (read->backing_calls &&
 	     (read->role != (__u32)role || read->backing_inode != inode ||
 	      read->backing_dev != dev))) {
@@ -142,7 +144,8 @@ int java_source_pread_exit(struct trace_event_raw_sys_exit *ctx)
 	if (read->invalid || read->vfs_calls != 1 ||
 	    read->result != read->length || !read->backing_calls ||
 	    read->backing_bytes != read->length ||
-	    read->role != JAVA_SOURCE_ROLE_LOWER) {
+	    (read->role != JAVA_SOURCE_ROLE_LOWER &&
+	     read->role != JAVA_SOURCE_ROLE_UPPER)) {
 		read->invalid = 1;
 		return 0;
 	}

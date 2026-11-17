@@ -60,6 +60,7 @@ type javaSensor struct {
 	trustTargets    *program.Map
 	trustClasses    *program.Map
 	trustProof      *program.Map
+	sourceReads     *program.Map
 	trustStage      *program.Map
 	trustIDs        *program.Map
 	missingEvidence uint32
@@ -335,8 +336,15 @@ func (policyHandler) PolicyHandler(
 		}
 	}
 	var lsmDestroy func() error
-	var trustTargets, trustClasses, trustProof, trustStage, trustIDs *program.Map
+	var trustTargets, trustClasses, trustProof, trustStage, trustIDs, sourceReads *program.Map
 	if spec.Trust != nil {
+		roleProgs, roleMap, err := javaSourceRolePrograms(policy)
+		if err != nil {
+			return nil, fmt.Errorf("Java source backing probes: %w", err)
+		}
+		progs = append(progs, roleProgs...)
+		maps = append(maps, roleMap)
+		sourceReads = roleMap
 		for _, markerMap := range maps {
 			switch markerMap.Name {
 			case "jclass_stage":
@@ -408,6 +416,7 @@ func (policyHandler) PolicyHandler(
 		trustTargets:    trustTargets,
 		trustClasses:    trustClasses,
 		trustProof:      trustProof,
+		sourceReads:     sourceReads,
 		trustStage:      trustStage,
 		trustIDs:        trustIDs,
 		missingEvidence: missingEvidence,
@@ -482,7 +491,8 @@ func (s *javaSensor) Load(bpfDir string) error {
 			s.trustClasses.MapHandle == nil || s.trustStage == nil ||
 			s.trustStage.MapHandle == nil || s.trustIDs == nil ||
 			s.trustIDs.MapHandle == nil || s.trustProof == nil ||
-			s.trustProof.MapHandle == nil {
+			s.trustProof.MapHandle == nil || s.sourceReads == nil ||
+			s.sourceReads.MapHandle == nil {
 			_ = s.Sensor.Unload(true)
 			return errors.New("Java trust maps were not loaded")
 		}
@@ -490,6 +500,7 @@ func (s *javaSensor) Load(bpfDir string) error {
 			Targets:          s.trustTargets.MapHandle,
 			Classes:          s.trustClasses.MapHandle,
 			SourceProof:      s.trustProof.MapHandle,
+			SourceReads:      s.sourceReads.MapHandle,
 			ClassStage:       s.trustStage.MapHandle,
 			ClassIDs:         s.trustIDs.MapHandle,
 			NativeObjectPath: filepath.Join(option.Config.HubbleLib, "bpf_java_native_source_v61.o"),

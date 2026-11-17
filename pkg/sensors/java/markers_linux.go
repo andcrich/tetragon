@@ -21,8 +21,7 @@ import (
 )
 
 // These probes preserve kernel-owned process and task identity alongside the
-// agent's class and method markers. They cannot classify a class as trusted:
-// actual backing reads and final JVM bytes need independent proof.
+// agent's class and method markers. They do not establish source backing.
 func javaMarkerPrograms(policy tracingpolicy.TracingPolicy) ([]*program.Program, []*program.Map, error) {
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		return nil, nil, fmt.Errorf("Java class markers are unsupported on architecture %q", runtime.GOARCH)
@@ -78,7 +77,7 @@ func javaTrustForkPrograms(policy tracingpolicy.TracingPolicy) []*program.Progra
 }
 
 // javaSourceRolePrograms observes the data file behind a single staged read.
-// A positive lower-layer result is only backing evidence, not class trust.
+// Class publication joins this backing result to a JVM-reported source claim.
 func javaSourceRolePrograms(policy tracingpolicy.TracingPolicy) ([]*program.Program, *program.Map, error) {
 	kernel, err := btf.LoadKernelSpec()
 	if err != nil {

@@ -32,8 +32,8 @@ const (
 	TrustHigher
 )
 
-// ClassEvidence is provided by a source collector, not inferred from a Java
-// CodeSource, path, loader name, read-only flag, or matching bytes alone.
+// ClassEvidence distinguishes exact byte proof from the loader-origin
+// profile, which checks the backing of the JAR named by that loader.
 // SourceBytesBound links the selected source read to the callback bytes;
 // FinalBytesBound links the submitted bytes to JVM publication. An agent
 // transformation needs its own verified transition between those stages.
@@ -48,7 +48,15 @@ type ClassEvidence struct {
 	HistoricalDefinitionProven bool
 	AgentTransformed           bool
 	AgentTransformVerified     bool
-	EvidenceLost               bool
+	// LoaderSourceVerified means the loader's reported artifact was
+	// pinned in this JVM's mount namespace, its actual data layer checked,
+	// and the callback digest matched to its class entry. It does not attest
+	// the later JVM parser bytes.
+	LoaderSourceVerified bool
+	// TrustedAgentSubmission accepts our pinned JVMTI agent's observed
+	// submission and ClassPrepare transition in the loader-source profile.
+	TrustedAgentSubmission bool
+	EvidenceLost           bool
 	// SourceKind and SourceURL come from the JVM's ProtectionDomain. They are
 	// claims, not verified backing or byte-to-file proof.
 	SourceKind       uint16
@@ -80,11 +88,16 @@ func ClassifyClass(e ClassEvidence) ClassClassification {
 	case OriginUnsupportedMount:
 		return ClassClassification{TrustUnknown, "unsupported source mount"}
 	case OriginReadOnlyImageData:
-		if e.AgentTransformed && !e.AgentTransformVerified {
+		if e.AgentTransformed && !e.AgentTransformVerified &&
+			!e.TrustedAgentSubmission {
 			return ClassClassification{TrustUnknown, "unverified class transformation"}
 		}
 		if e.LoadKind == ClassLoadExisting && !e.HistoricalDefinitionProven {
 			return ClassClassification{TrustUnknown, "preexisting class source unproven"}
+		}
+		if e.Identity.DefiningTID != 0 && e.LoaderSourceVerified &&
+			e.TrustedAgentSubmission && e.DefinitionPublished {
+			return ClassClassification{TrustHigher, "loader read-only source"}
 		}
 		if e.Identity.DefiningTID != 0 && e.BackingDataVerified &&
 			e.SourceBytesBound && e.FinalBytesBound &&

@@ -63,6 +63,32 @@ func TestClassTrustRejectsUnprovenExistingAndTransform(t *testing.T) {
 	}
 }
 
+func TestLoaderSourceProfileNeedsIndependentBackingAndSubmission(t *testing.T) {
+	e := ClassEvidence{
+		Identity: DefinitionIdentity{PID: 12, StartTicks: 34, ExecKtime: 45,
+			DefiningTID: 67, Generation: 56},
+		LoadKind: ClassLoadInitial, Origin: OriginReadOnlyImageData,
+		DefinitionPublished: true, LoaderSourceVerified: true,
+		TrustedAgentSubmission: true, AgentTransformed: true,
+	}
+	if got := ClassifyClass(e); got.Trust != TrustHigher {
+		t.Fatalf("loader source profile rejected: %+v", got)
+	}
+	for name, change := range map[string]func(*ClassEvidence){
+		"no backing":      func(e *ClassEvidence) { e.LoaderSourceVerified = false },
+		"no submission":   func(e *ClassEvidence) { e.TrustedAgentSubmission = false },
+		"not published":   func(e *ClassEvidence) { e.DefinitionPublished = false },
+		"writable source": func(e *ClassEvidence) { e.Origin = OriginWritableData },
+		"lost evidence":   func(e *ClassEvidence) { e.EvidenceLost = true },
+	} {
+		incomplete := e
+		change(&incomplete)
+		if got := ClassifyClass(incomplete); got.Trust == TrustHigher {
+			t.Errorf("%s promoted: %+v", name, got)
+		}
+	}
+}
+
 func TestOtherClassOriginsNeverPromote(t *testing.T) {
 	for _, origin := range []ClassOrigin{
 		OriginUnresolved, OriginMemory, OriginWritableData, OriginUnsupportedMount,
