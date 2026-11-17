@@ -671,6 +671,10 @@ func (c *session) remove(id uint32) error {
 func (c *session) drain(ctx context.Context) error {
 	for {
 		if c.peerClosed() {
+			if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+				logger.GetLogger().Info("Java provenance control peer closed",
+					"pid", c.pid, "execKtime", c.execKtime)
+			}
 			return nil
 		}
 		_, droppedDefinitions := c.ring.Dropped()

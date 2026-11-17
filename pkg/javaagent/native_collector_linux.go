@@ -57,6 +57,10 @@ func (c *nativeCollector) Close() error {
 	if c == nil {
 		return nil
 	}
+	if c.debug {
+		logger.GetLogger().Info("Java native provenance collector closing",
+			"pid", c.ownerKey.TGID, "execKtime", c.ownerKey.ExecKtime)
+	}
 	if c.collection != nil {
 		if c.debug {
 			if budget := c.collection.Maps["jnative_debug_budget"]; budget != nil {
@@ -222,8 +226,8 @@ func nativeUprobes(libs *nativeJDKLibraries, agent *mappedJDKLibrary) []nativeUp
 		{"java_image_transform", "tg_java_transform_transition", agent, false},
 		{"java_image_parser_enter", p.parser, libs.jvm, false},
 		{"java_image_parser_return", p.parser, libs.jvm, true},
-		{"java_image_dictionary_enter", p.dictionary, libs.jvm, false},
-		{"java_image_dictionary_return", p.dictionary, libs.jvm, true},
+		{"java_image_dictionary_enter", p.dictionaryAdd, libs.jvm, false},
+		{"java_image_dictionary_return", p.dictionaryAdd, libs.jvm, true},
 	}
 }
 
@@ -269,7 +273,14 @@ func (c *nativeCollector) attachKernelReads() error {
 
 func (c *nativeCollector) attachUprobes(pid uint32) error {
 	agent := &mappedJDKLibrary{file: c.agent}
-	for _, hook := range nativeUprobes(c.libraries, agent) {
+	hooks := nativeUprobes(c.libraries, agent)
+	if c.debug {
+		hooks = append(hooks, nativeUprobe{
+			"java_native_copy_observe", c.libraries.profile.jvmArrayCopy,
+			c.libraries.jvm, false,
+		})
+	}
+	for _, hook := range hooks {
 		path, err := hook.library.probePath()
 		if err != nil {
 			return err

@@ -8,9 +8,11 @@ package javaagent
 import (
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/tetragon/pkg/logger"
 )
 
 // TrustBackend is a policy-scoped, bounded startup profile. The maps are
@@ -393,6 +395,10 @@ func (c *session) poisonTrust() {
 func (c *session) demoteTrustLocked() {
 	for _, binding := range c.trust {
 		if binding.native != nil {
+			if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+				logger.GetLogger().Info("Java provenance session demoting trust",
+					"pid", c.pid, "execKtime", c.execKtime)
+			}
 			_ = binding.native.Close()
 			binding.native = nil
 		}
@@ -414,6 +420,11 @@ func (c *session) removeTrust(id uint32) {
 		_ = binding.backend.Classes.Delete(&key)
 	}
 	if binding.native != nil {
+		if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+			logger.GetLogger().Info("Java provenance policy removing collector",
+				"pid", c.pid, "execKtime", c.execKtime,
+				"policyID", id)
+		}
 		_ = binding.native.Close()
 	}
 	_ = binding.backend.Targets.Delete(&binding.target)

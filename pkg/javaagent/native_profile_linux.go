@@ -28,7 +28,7 @@ type nativeJDKBinaryProfile struct {
 	zipInflate                                        string
 	imageResource, imageRead                          string
 	imageLoad, imageOpen                              string
-	factory, parser, dictionary                       string
+	factory, parser, dictionary, dictionaryAdd        string
 }
 
 // Exact 72-byte ABI of jnative_layouts. Values below were derived from the
@@ -75,6 +75,7 @@ var nativeJDKBinaryProfiles = []nativeJDKBinaryProfile{{
 	factory:            "_ZN12KlassFactory18create_from_streamEP15ClassFileStreamP6SymbolP15ClassLoaderDataRK13ClassLoadInfoP10JavaThread",
 	parser:             "_ZN15ClassFileParser21create_instance_klassEbRK17ClassInstanceInfoP10JavaThread",
 	dictionary:         "_ZN16SystemDictionary17update_dictionaryEP10JavaThreadP13InstanceKlassP15ClassLoaderData",
+	dictionaryAdd:      "_ZN10Dictionary9add_klassEP10JavaThreadP6SymbolP13InstanceKlass",
 }}
 
 type nativeJDKLibraries struct {
@@ -136,6 +137,7 @@ func (libs *nativeJDKLibraries) validateSymbols() error {
 	if err := requireNativeSymbols(libs.jvm.file, p.jvmDefine,
 		p.jvmArrayCopy, p.jniSetBytes, p.jniGetBytes, p.jniGetCritical,
 		p.jniReleaseCritical, p.factory, p.parser, p.dictionary,
+		p.dictionaryAdd,
 		p.imageLoad, p.imageOpen); err != nil {
 		return fmt.Errorf("libjvm source profile: %w", err)
 	}

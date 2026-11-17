@@ -886,10 +886,15 @@ int java_image_dictionary_enter(struct pt_regs *ctx)
 		return 0;
 	struct java_native_layout_value *layout = native_layout(
 		get_current_pid_tgid() >> 32, execution);
-	__u64 klass = PT_REGS_PARM2(ctx), cld = PT_REGS_PARM3(ctx);
+	/* Dictionary::add_klass is a member call: this, JavaThread*,
+	 * Symbol*, InstanceKlass*. The actual CLD is read from that Klass
+	 * using the exact BuildID-gated layout, then joined to the candidate.
+	 */
+	__u64 klass = PT_REGS_PARM4(ctx), cld = 0;
 	__u64 pool = 0;
 	native_debug_emit(execution, klass, JAVA_IMAGE_DIAG_DICT_ENTER);
-	if (!layout || !klass || !cld ||
+	if (!layout || !klass ||
+	    !native_user_u64(klass, layout->klass_cld, &cld) || !cld ||
 	    !native_user_u64(klass, layout->klass_constants, &pool) ||
 	    !pool) {
 		native_debug_emit(execution, klass, JAVA_IMAGE_DIAG_DICT_LAYOUT);

@@ -34,6 +34,14 @@ struct {
 } jnative_debug_budget SEC(".maps");
 
 #define JAVA_NATIVE_DEBUG_LIMIT 8192
+#define JAVA_NATIVE_DIAG_INFLATE_ENTER 70
+#define JAVA_NATIVE_DIAG_INFLATE_ARGUMENTS 71
+#define JAVA_NATIVE_DIAG_INFLATE_NO_SOURCE 72
+#define JAVA_NATIVE_DIAG_INFLATE_SOURCE 73
+#define JAVA_NATIVE_DIAG_INFLATE_OUTPUT 74
+#define JAVA_NATIVE_DIAG_INFLATE_RETURN_MISS 75
+#define JAVA_NATIVE_DIAG_COPY_SOURCE 80
+#define JAVA_NATIVE_DIAG_COPY_DEST 81
 
 /* Current-task storage needs no cross-CPU atomic. The low 32 bits are a
  * bounded per-task counter and the high 32 bits are the host TID. A recycled
@@ -530,12 +538,16 @@ int java_native_inflate_enter(struct pt_regs *ctx)
 	pending->output_array = native_handle_value(output_handle);
 	pending->input_len = (__u32)PT_REGS_PARM6(ctx);
 	pending->output_len = (__u32)output_len;
+	native_debug_emit(execution, pending->output_array,
+			  JAVA_NATIVE_DIAG_INFLATE_ENTER);
 	if (!pending->input_array || !pending->output_array ||
 	    pending->input_array == pending->output_array ||
 	    (__u32)PT_REGS_PARM5(ctx) != 0 || (__u32)output_off != 0 ||
 	    !pending->input_len || !pending->output_len ||
 	    pending->input_len > JAVA_NATIVE_MAX_BYTES ||
 	    pending->output_len > JAVA_NATIVE_MAX_BYTES) {
+		native_debug_emit(execution, pending->output_array,
+				  JAVA_NATIVE_DIAG_INFLATE_ARGUMENTS);
 		pending->invalid = 1;
 		return 0;
 	}
@@ -556,11 +568,15 @@ int java_native_inflate_enter(struct pt_regs *ctx)
 	    source->backing_role != JAVA_SOURCE_ROLE_LOWER ||
 	    source->source_mode != JAVA_NATIVE_SOURCE_STORED ||
 	    source->offset != 0 || source->length != pending->input_len) {
+		native_debug_emit(execution, pending->output_array,
+				  JAVA_NATIVE_DIAG_INFLATE_NO_SOURCE);
 		pending->invalid = 1;
 		return 0;
 	}
 	pending->source_sequence = source->sequence;
 	pending->stage = 1;
+	native_debug_emit(execution, pending->output_array,
+			  JAVA_NATIVE_DIAG_INFLATE_SOURCE);
 	return 0;
 }
 
@@ -735,11 +751,52 @@ int java_native_inflate_return(struct pt_regs *ctx)
 			if (map_update_elem(&jnative_arrays, &output,
 					    decoded, BPF_ANY))
 				owner->invalid = 1;
+			else
+				native_debug_emit(execution, pending->output_array,
+						  JAVA_NATIVE_DIAG_INFLATE_OUTPUT);
 	}
+	} else {
+		native_debug_emit(pending->exec_ktime,
+				  pending->output_array,
+				  JAVA_NATIVE_DIAG_INFLATE_RETURN_MISS);
 	}
 	map_delete_elem(&jnative_scratch, &tid);
 	pending->depth = 0;
 	pending->stage = 0;
+	return 0;
+}
+
+/* Diagnostic only: record an actual JVM_ArrayCopy whose source already has
+ * a bounded read token. No destination token or class trust is created here.
+ * This uprobe is attached only for the opt-in debug run.
+ */
+SEC("uprobe/java_native_copy_observe")
+int java_native_copy_observe(struct pt_regs *ctx)
+{
+	if (!JAVA_NATIVE_DEBUG)
+		return 0;
+	__u64 execution = 0;
+	struct java_native_owner_value *owner = native_owner(
+		get_current_pid_tgid() >> 32, &execution);
+	if (!owner)
+		return 0;
+	__u64 source_array = native_handle_value(PT_REGS_PARM3(ctx));
+	__u64 dest_array = native_handle_value(PT_REGS_PARM5(ctx));
+	if (!source_array || !dest_array || source_array == dest_array)
+		return 0;
+	struct java_native_array_key key = {
+		.tgid = get_current_pid_tgid() >> 32,
+		.exec_ktime = execution,
+		.object = source_array,
+	};
+	struct java_native_source_token *source =
+		map_lookup_elem(&jnative_arrays, &key);
+	if (!source || source->invalid || source->epoch != owner->epoch)
+		return 0;
+	native_debug_emit(execution, source_array,
+			  JAVA_NATIVE_DIAG_COPY_SOURCE);
+	native_debug_emit(execution, dest_array,
+			  JAVA_NATIVE_DIAG_COPY_DEST);
 	return 0;
 }
 
