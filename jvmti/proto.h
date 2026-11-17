@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define TG_PROTO_VERSION 5
+#define TG_PROTO_VERSION 6
 
 /*
  * Control channel
@@ -33,7 +33,11 @@ enum {
 	/*
 	 * tetragon -> agent: u32 policy_id, u32 hook_id, u8 kind, u8 pad,
 	 *                    u16 nr_methods, str class,
-	 *                    nr_methods * { str name, str descriptor }
+	 *                    nr_methods * { str name, str descriptor, u8 has_input,
+	 *                    [u8 argument, u8 kind, u8 action, u8 on_unknown,
+	 *                     u8 groups, groups * {u8 conditions,
+	 *                     conditions * {u8 operator, i32 number, i32 modulus,
+	 *                                   i32 offset, u8 value_len, value}}] }
 	 */
 	TG_MSG_HOOK_ADD = 3,
 	/* tetragon -> agent: u32 policy_id, apply the added hooks */
@@ -127,6 +131,39 @@ struct tg_rec_hdr {
  * overflow, and URLs exceeding TG_CLASS_SOURCE_URL_MAX bytes.
  */
 #define TG_CLASS_SOURCE_URL_MAX 4096
+
+#define TG_INPUT_MAX_GROUPS 4
+#define TG_INPUT_MAX_CONDITIONS 8
+#define TG_INPUT_MAX_VALUE 64
+#define TG_INPUT_MAX_LENGTH 65536
+
+enum {
+	TG_INPUT_STRING = 1,
+	TG_INPUT_BYTE_ARRAY = 2,
+};
+
+enum {
+	TG_INPUT_LOG_ONLY = 1,
+	TG_INPUT_DENY = 2,
+	TG_INPUT_TERMINATE_JVM = 3,
+};
+
+enum {
+	TG_INPUT_UNKNOWN_IGNORE = 1,
+	TG_INPUT_UNKNOWN_APPLY = 2,
+};
+
+enum {
+	TG_INPUT_LENGTH_AT_LEAST = 1,
+	TG_INPUT_LENGTH_AT_MOST = 2,
+	TG_INPUT_LENGTH_EQUALS = 3,
+	TG_INPUT_LENGTH_MODULO = 4,
+	TG_INPUT_AT = 5,
+	TG_INPUT_EQUALS = 6,
+	TG_INPUT_STARTS_WITH = 7,
+	TG_INPUT_ENDS_WITH = 8,
+	TG_INPUT_CONTAINS = 9,
+};
 #define TG_CLASS_SOURCE_URL 1
 #define TG_CLASS_SOURCE_NULL_DOMAIN 2
 /* CodeSource absent, or its location absent: no artifact URL is claimed. */
@@ -151,6 +188,8 @@ enum {
 	TG_REC_METHOD_DEF = 2,
 	/* u64 key, u64 ktime, u32 tid, u32 pad */
 	TG_REC_METHOD_ENTRY = 3,
+	/* u64 key, u64 ktime, u32 tid, u8 action, u8 reason, u16 reserved */
+	TG_REC_INPUT_DECISION = 7,
 	/*
 	 * u64 loader_id, u64 generation, u32 callback_byte_len,
 	 * u16 class_len, u16 load_kind, u8[32] callback_sha256,

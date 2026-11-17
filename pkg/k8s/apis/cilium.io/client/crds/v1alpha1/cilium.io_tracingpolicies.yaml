@@ -1766,6 +1766,80 @@ spec:
                                 description: JVM method descriptor selecting a single
                                   overload, for example (Ljava/lang/String;)Z.
                                 type: string
+                              input:
+                                description: Input evaluates a bounded argument predicate
+                                  before this method body. It is independent of java.trust.lowerTrust
+                                  operation restrictions.
+                                properties:
+                                  action:
+                                    enum:
+                                    - LogOnly
+                                    - Deny
+                                    - TerminateJVM
+                                    type: string
+                                  anyOf:
+                                    items:
+                                      properties:
+                                        allOf:
+                                          items:
+                                            properties:
+                                              modulus:
+                                                format: int32
+                                                type: integer
+                                              number:
+                                                format: int32
+                                                type: integer
+                                              offset:
+                                                format: int32
+                                                type: integer
+                                              operator:
+                                                enum:
+                                                - LengthAtLeast
+                                                - LengthAtMost
+                                                - LengthEquals
+                                                - LengthModulo
+                                                - At
+                                                - Equals
+                                                - StartsWith
+                                                - EndsWith
+                                                - Contains
+                                                type: string
+                                              value:
+                                                type: string
+                                              valueHex:
+                                                type: string
+                                            required:
+                                            - operator
+                                            type: object
+                                          maxItems: 8
+                                          minItems: 1
+                                          type: array
+                                      required:
+                                      - allOf
+                                      type: object
+                                    maxItems: 4
+                                    minItems: 1
+                                    type: array
+                                  argument:
+                                    maximum: 15
+                                    type: integer
+                                  kind:
+                                    enum:
+                                    - String
+                                    - ByteArray
+                                    type: string
+                                  onUnknown:
+                                    enum:
+                                    - Ignore
+                                    - ApplyAction
+                                    type: string
+                                required:
+                                - argument
+                                - kind
+                                - action
+                                - onUnknown
+                                - anyOf
+                                type: object
                               name:
                                 description: Method name. All overloads are matched
                                   unless a descriptor is set.

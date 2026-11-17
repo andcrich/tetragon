@@ -295,8 +295,40 @@ func (policyHandler) PolicyHandler(
 		}
 		class = strings.ReplaceAll(class, ".", "/")
 		methods := make([]javaagent.HookMethod, 0, len(hook.Methods))
-		for _, m := range hook.Methods {
-			methods = append(methods, javaagent.HookMethod{Name: m.Name, Descriptor: m.Descriptor})
+		for mi, m := range hook.Methods {
+			method := javaagent.HookMethod{Name: m.Name, Descriptor: m.Descriptor}
+			if m.Input != nil {
+				if hook.Class == "" || m.Name == "" || m.Descriptor == "" {
+					return nil, fmt.Errorf("java.hooks[%d].methods[%d] input needs exact class, method and descriptor", i, mi)
+				}
+				groups := make([]javaagent.InputGroup, 0, len(m.Input.AnyOf))
+				for gi, group := range m.Input.AnyOf {
+					compiled := javaagent.InputGroup{AllOf: make([]javaagent.InputCondition, 0, len(group.AllOf))}
+					for ci, condition := range group.AllOf {
+						c, err := javaagent.InputConditionFromPolicy(
+							condition.Operator, condition.Number,
+							condition.Modulus, condition.Offset,
+							condition.Value, condition.ValueHex)
+						if err != nil {
+							return nil, fmt.Errorf("java.hooks[%d].methods[%d].input.anyOf[%d].allOf[%d]: %w", i, mi, gi, ci, err)
+						}
+						compiled.AllOf = append(compiled.AllOf, c)
+					}
+					groups = append(groups, compiled)
+				}
+				rule, err := javaagent.InputRuleFromPolicy(
+					m.Input.Argument, m.Input.Kind, m.Input.Action,
+					m.Input.OnUnknown, groups)
+				if err != nil {
+					return nil, fmt.Errorf("java.hooks[%d].methods[%d].input: %w", i, mi, err)
+				}
+				if _, err := javaagent.InputArgumentSlot(m.Descriptor,
+					rule.Argument, rule.Kind, false); err != nil {
+					return nil, fmt.Errorf("java.hooks[%d].methods[%d].input: %w", i, mi, err)
+				}
+				method.Input = rule
+			}
+			methods = append(methods, method)
 		}
 		agentPolicy.Hooks = append(agentPolicy.Hooks, javaagent.Hook{
 			PolicyID: agentPolicy.ID,

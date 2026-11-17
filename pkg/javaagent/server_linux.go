@@ -698,6 +698,8 @@ func (c *session) drain(ctx context.Context) error {
 				return c.methodDef(rec.Data)
 			case RecMethodEntry:
 				return c.methodEntry(rec.Data)
+			case RecInputDecision:
+				return c.methodInput(rec.Data)
 			default:
 				return fmt.Errorf("unknown Java ring record type %d", rec.Type)
 			}
@@ -981,6 +983,57 @@ func (c *session) methodEntry(data []byte) error {
 		meta.Message,
 		meta.Tags,
 	)
+	return nil
+}
+
+// methodInput sends the normal Java event without copying the argument or
+// matched pattern into telemetry. A matched rule and unavailable evidence
+// remain distinguishable to the policy operator.
+func (c *session) methodInput(data []byte) error {
+	if len(data) != 24 || data[22] != 0 || data[23] != 0 ||
+		data[20] > InputTerminateJVM ||
+		(data[21] != 1 && data[21] != 2) ||
+		(data[20] == 0 && data[21] != 2) {
+		return fmt.Errorf("invalid Java input decision record")
+	}
+	key := binary.LittleEndian.Uint64(data[:8])
+	ktime := binary.LittleEndian.Uint64(data[8:16])
+	tid := binary.LittleEndian.Uint32(data[16:20])
+	def, ok := c.methods[key]
+	if !ok {
+		return nil
+	}
+	c.server.mu.Lock()
+	p, ok := c.server.policies[def.policyID]
+	c.server.mu.Unlock()
+	if !ok || c.server.sink == nil {
+		return nil
+	}
+	meta := p.Meta[def.hookID]
+	tags := append([]string(nil), meta.Tags...)
+	tags = append(tags, "java-input-rule")
+	message := meta.Message
+	if data[21] == 2 {
+		tags = append(tags, "input-unavailable")
+		message += " Java input unavailable"
+	} else {
+		tags = append(tags, "input-match")
+		message += " Java input rule matched"
+	}
+	switch data[20] {
+	case InputLogOnly:
+		tags = append(tags, "log-only")
+	case InputDeny:
+		tags = append(tags, "deny-call")
+	case InputTerminateJVM:
+		tags = append(tags, "terminate-jvm")
+	default:
+		tags = append(tags, "ignore")
+	}
+	c.server.sink(c.pid, tid, ktime,
+		stableMethodID(def.className, def.methodName, def.descriptor),
+		def.className, def.methodName, def.descriptor, p.Name,
+		message, tags)
 	return nil
 }
 

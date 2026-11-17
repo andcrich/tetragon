@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#include <signal.h>
 
 #include "proto.h"
 #include "sha256.h"
@@ -47,6 +48,22 @@ typedef struct scope_frame {
 	uint64_t keys[MAX_SCOPE_KEYS];
 } scope_frame;
 
+typedef struct input_condition {
+	uint8_t op, value_len;
+	int32_t number, modulus, offset;
+	uint8_t value[TG_INPUT_MAX_VALUE];
+} input_condition;
+
+typedef struct input_group {
+	uint8_t count;
+	input_condition conditions[TG_INPUT_MAX_CONDITIONS];
+} input_group;
+
+typedef struct input_rule {
+	uint8_t argument, kind, action, on_unknown, groups;
+	input_group any_of[TG_INPUT_MAX_GROUPS];
+} input_rule;
+
 typedef struct hook {
 	uint32_t policy_id, hook_id;
 	uint8_t kind;
@@ -56,6 +73,7 @@ typedef struct hook {
 	struct {
 		char *name;
 		char *descriptor;
+		input_rule *input;
 	} *methods;
 
 	int committed;
@@ -70,6 +88,8 @@ typedef struct method_match {
 	char *class_name, *name, *descriptor;
 	int defined;
 	int scope_only;
+	uint16_t input_slot;
+	input_rule *input;
 	struct method_match *next;
 } method_match;
 
@@ -118,6 +138,7 @@ static _Thread_local uint32_t g_scope_depth;
 static int g_startup_initializing;
 static int g_trace_transforms;
 static int g_gc_events_available;
+static int g_input_locals_available;
 
 /* GC events run while the JVM is stopped. This marker makes no JNI or JVMTI
  * calls; the kernel source collector invalidates object-address tokens.
@@ -856,6 +877,55 @@ static int method_allowed(hook *h, const char *name, const char *desc)
 	return 0;
 }
 
+static input_rule *method_input(hook *h, const char *name,
+				const char *desc)
+{
+	for (uint16_t i = 0; i < h->nr_methods; i++)
+		if (h->methods[i].input && eq(h->methods[i].name, name) &&
+		    eq(h->methods[i].descriptor, desc))
+			return h->methods[i].input;
+	return NULL;
+}
+
+/* JVM local slots include the receiver for instance methods. The policy
+ * descriptor is checked again against the class's actual method descriptor.
+ */
+static int input_argument_slot(const char *desc, uint8_t argument,
+			       uint8_t kind, int is_static)
+{
+	if (!desc || desc[0] != '(' || argument > 15)
+		return -1;
+	int slot = is_static ? 0 : 1, index = 0;
+	for (size_t i = 1; desc[i] && desc[i] != ')';) {
+		size_t start = i;
+		while (desc[i] == '[')
+			i++;
+		if (!desc[i])
+			return -1;
+		int wide = 0;
+		if (desc[i] == 'L') {
+			const char *end = strchr(desc + i, ';');
+			if (!end || end == desc + i + 1)
+				return -1;
+			i = (size_t)(end - desc) + 1;
+		} else {
+			if (!strchr("BCDFIJSZ", desc[i]))
+				return -1;
+			wide = start == i && (desc[i] == 'J' || desc[i] == 'D');
+			i++;
+		}
+		if (index++ == argument) {
+			const char *expect = kind == TG_INPUT_STRING
+						 ? "Ljava/lang/String;" : "[B";
+			return strlen(expect) == i - start &&
+			       strncmp(desc + start, expect, i - start) == 0
+				   ? slot : -1;
+		}
+		slot += wide ? 2 : 1;
+	}
+	return -1;
+}
+
 static int class_allowed(hook *h, const char *name)
 {
 	if (h->kind == TG_HOOK_SCOPE_ALL)
@@ -885,7 +955,8 @@ static method_match *add_method(const char *class_name, const char *name,
 				const char *desc, uint64_t loader_id,
 				uint64_t generation, uint16_t load_kind,
 				uint32_t policy_id,
-				uint32_t hook_id, int scope_only)
+				uint32_t hook_id, int scope_only,
+				const input_rule *input, int is_static)
 {
 	method_match *found =
 	    find_method(class_name, name, desc, loader_id, generation,
@@ -904,10 +975,26 @@ static method_match *add_method(const char *class_name, const char *name,
 	m->policy_id = policy_id;
 	m->hook_id = hook_id;
 	m->scope_only = scope_only;
+	if (input) {
+		int slot = input_argument_slot(desc, input->argument,
+					       input->kind, is_static);
+		if (slot < 0) {
+			free(m);
+			return NULL;
+		}
+		m->input = malloc(sizeof(*m->input));
+		if (!m->input) {
+			free(m);
+			return NULL;
+		}
+		*m->input = *input;
+		m->input_slot = (uint16_t)slot;
+	}
 	m->class_name = strdup(class_name);
 	m->name = strdup(name);
 	m->descriptor = strdup(desc);
 	if (!m->class_name || !m->name || !m->descriptor) {
+		free(m->input);
 		free(m->class_name);
 		free(m->name);
 		free(m->descriptor);
@@ -944,9 +1031,96 @@ static void free_hook(hook *h)
 	for (uint16_t i = 0; i < h->nr_methods; i++) {
 		free(h->methods[i].name);
 		free(h->methods[i].descriptor);
+		free(h->methods[i].input);
 	}
 	free(h->methods);
 	free(h);
+}
+
+static int valid_input_condition(const input_condition *c)
+{
+	if (c->op < TG_INPUT_LENGTH_AT_LEAST ||
+	    c->op > TG_INPUT_CONTAINS || c->value_len > TG_INPUT_MAX_VALUE)
+		return 0;
+	switch (c->op) {
+	case TG_INPUT_LENGTH_AT_LEAST:
+	case TG_INPUT_LENGTH_AT_MOST:
+	case TG_INPUT_LENGTH_EQUALS:
+		return c->number >= 0 && c->number <= TG_INPUT_MAX_LENGTH &&
+		       c->modulus == 0 && c->offset == 0 &&
+		       c->value_len == 0;
+	case TG_INPUT_LENGTH_MODULO:
+		return c->modulus > 0 && c->modulus <= TG_INPUT_MAX_LENGTH &&
+		       c->number >= 0 && c->number < c->modulus &&
+		       c->offset == 0 && c->value_len == 0;
+	case TG_INPUT_AT:
+		return c->number == 0 && c->modulus == 0 &&
+		       c->offset > -TG_INPUT_MAX_LENGTH &&
+		       c->offset < TG_INPUT_MAX_LENGTH && c->value_len == 1;
+	default:
+		return c->number == 0 && c->modulus == 0 &&
+		       c->offset == 0 && c->value_len > 0;
+	}
+}
+
+static input_rule *parse_input_rule(const unsigned char *p, size_t len,
+				    size_t *off)
+{
+	if (len - *off < 5)
+		return NULL;
+	input_rule *r = calloc(1, sizeof(*r));
+	if (!r)
+		return NULL;
+	r->argument = p[(*off)++];
+	r->kind = p[(*off)++];
+	r->action = p[(*off)++];
+	r->on_unknown = p[(*off)++];
+	r->groups = p[(*off)++];
+	if (r->argument > 15 ||
+	    (r->kind != TG_INPUT_STRING && r->kind != TG_INPUT_BYTE_ARRAY) ||
+	    r->action < TG_INPUT_LOG_ONLY ||
+	    r->action > TG_INPUT_TERMINATE_JVM ||
+	    (r->on_unknown != TG_INPUT_UNKNOWN_IGNORE &&
+	     r->on_unknown != TG_INPUT_UNKNOWN_APPLY) ||
+	    r->groups == 0 || r->groups > TG_INPUT_MAX_GROUPS)
+		goto bad;
+	for (uint8_t g = 0; g < r->groups; g++) {
+		if (*off == len)
+			goto bad;
+		input_group *group = &r->any_of[g];
+		group->count = p[(*off)++];
+		if (group->count == 0 ||
+		    group->count > TG_INPUT_MAX_CONDITIONS)
+			goto bad;
+		for (uint8_t i = 0; i < group->count; i++) {
+			if (len - *off < 14)
+				goto bad;
+			input_condition *c = &group->conditions[i];
+			c->op = p[(*off)++];
+			c->number = (int32_t)rd32(p + *off);
+			*off += 4;
+			c->modulus = (int32_t)rd32(p + *off);
+			*off += 4;
+			c->offset = (int32_t)rd32(p + *off);
+			*off += 4;
+			c->value_len = p[(*off)++];
+			if (c->value_len > TG_INPUT_MAX_VALUE ||
+			    c->value_len > len - *off)
+				goto bad;
+			memcpy(c->value, p + *off, c->value_len);
+			*off += c->value_len;
+			if (!valid_input_condition(c))
+				goto bad;
+			if (r->kind == TG_INPUT_STRING)
+				for (uint8_t b = 0; b < c->value_len; b++)
+					if (c->value[b] > 0x7f)
+						goto bad;
+		}
+	}
+	return r;
+bad:
+	free(r);
+	return NULL;
 }
 
 static hook *parse_hook(const unsigned char *p, size_t len)
@@ -980,6 +1154,16 @@ static hook *parse_hook(const unsigned char *p, size_t len)
 		h->methods[i].descriptor = get_string(p, len, &off);
 		if (!h->methods[i].name || !h->methods[i].descriptor)
 			goto fail;
+		if (off == len || p[off] > 1)
+			goto fail;
+		if (p[off++] == 1) {
+			if (!h->methods[i].descriptor[0] ||
+			    !g_input_locals_available)
+				goto fail;
+			h->methods[i].input = parse_input_rule(p, len, &off);
+			if (!h->methods[i].input)
+				goto fail;
+		}
 	}
 	if (off != len)
 		goto fail;
@@ -1737,13 +1921,20 @@ static int transform_class(const char *class_name, uint64_t loader_id,
 		    !(access & (0x0100 | 0x0400)))
 			for (hook *h = g_hooks; h; h = h->next)
 				if (h->committed &&
+				    ((strncmp(class_name, "java/", 5) &&
+				      strncmp(class_name, "jdk/", 4) &&
+				      strncmp(class_name, "sun/", 4)) ||
+				     (h->kind == TG_HOOK_CLASS &&
+				      method_input(h, mn, md))) &&
 				    class_allowed(h, class_name) &&
 				    method_allowed(h, mn, md)) {
 					method_match *m = add_method(
 					    class_name, mn, md, loader_id,
 					    generation, load_kind, h->policy_id,
 					    h->hook_id,
-					    h->kind == TG_HOOK_SCOPE_ALL);
+					    h->kind == TG_HOOK_SCOPE_ALL,
+					    method_input(h, mn, md),
+					    (access & 0x0008) != 0);
 					if (!m) {
 						free(mn);
 						free(md);
@@ -1909,6 +2100,7 @@ plan_bad:
 		free(m->class_name);
 		free(m->name);
 		free(m->descriptor);
+		free(m->input);
 		free(m);
 	}
 	if (plans) {
@@ -2024,9 +2216,162 @@ static void scope_enter(uint64_t key, uint64_t loader_id,
 				 loader_id, generation);
 }
 
+static uint16_t input_unit(const void *data, size_t index, uint8_t kind)
+{
+	if (kind == TG_INPUT_STRING)
+		return ((const jchar *)data)[index];
+	return ((const uint8_t *)data)[index];
+}
+
+static int input_condition_matches(const input_condition *c, const void *data,
+				   size_t len, uint8_t kind)
+{
+	size_t n = c->value_len;
+	switch (c->op) {
+	case TG_INPUT_LENGTH_AT_LEAST:
+		return len >= (size_t)c->number;
+	case TG_INPUT_LENGTH_AT_MOST:
+		return len <= (size_t)c->number;
+	case TG_INPUT_LENGTH_EQUALS:
+		return len == (size_t)c->number;
+	case TG_INPUT_LENGTH_MODULO:
+		return len % (size_t)c->modulus == (size_t)c->number;
+	case TG_INPUT_AT: {
+		int64_t at = c->offset < 0 ? (int64_t)len + c->offset
+						: c->offset;
+		return at >= 0 && (uint64_t)at < len &&
+		       input_unit(data, (size_t)at, kind) == c->value[0];
+	}
+	case TG_INPUT_EQUALS:
+		if (len != n)
+			return 0;
+		break;
+	case TG_INPUT_STARTS_WITH:
+		if (len < n)
+			return 0;
+		break;
+	case TG_INPUT_ENDS_WITH:
+		if (len < n)
+			return 0;
+		for (size_t i = 0; i < n; i++)
+			if (input_unit(data, len - n + i, kind) != c->value[i])
+				return 0;
+		return 1;
+	case TG_INPUT_CONTAINS:
+		if (len < n)
+			return 0;
+		/* KMP keeps policy-controlled patterns linear in input length. */
+		uint8_t failure[TG_INPUT_MAX_VALUE] = {0};
+		for (size_t i = 1, matched = 0; i < n; i++) {
+			while (matched && c->value[i] != c->value[matched])
+				matched = failure[matched - 1];
+			if (c->value[i] == c->value[matched])
+				matched++;
+			failure[i] = (uint8_t)matched;
+		}
+		for (size_t i = 0, matched = 0; i < len; i++) {
+			uint16_t unit = input_unit(data, i, kind);
+			while (matched && unit != c->value[matched])
+				matched = failure[matched - 1];
+			if (unit == c->value[matched])
+				matched++;
+			if (matched == n)
+				return 1;
+		}
+		return 0;
+	default:
+		return 0;
+	}
+	for (size_t i = 0; i < n; i++)
+		if (input_unit(data, i, kind) != c->value[i])
+			return 0;
+	return 1;
+}
+
+static int input_rule_matches(const input_rule *r, const void *data,
+			      size_t len)
+{
+	for (uint8_t g = 0; g < r->groups; g++) {
+		const input_group *group = &r->any_of[g];
+		uint8_t i = 0;
+		for (; i < group->count; i++)
+			if (!input_condition_matches(&group->conditions[i], data,
+						     len, r->kind))
+				break;
+		if (i == group->count)
+			return 1;
+	}
+	return 0;
+}
+
+/* Called by the injected native method while the selected Java method is
+ * the caller at JVMTI depth one. Unknown is distinct from a negative match.
+ */
+static int input_rule_result(JNIEnv *jni, const input_rule *r, uint16_t slot)
+{
+	jobject object = NULL;
+	if ((*g_jvmti)->GetLocalObject(g_jvmti, NULL, 1, slot,
+					   &object) != JVMTI_ERROR_NONE || !object)
+		return 2;
+	jsize len = r->kind == TG_INPUT_STRING
+			? (*jni)->GetStringLength(jni, (jstring)object)
+			: (*jni)->GetArrayLength(jni, (jarray)object);
+	if ((*jni)->ExceptionCheck(jni) || len < 0 ||
+	    len > TG_INPUT_MAX_LENGTH) {
+		(*jni)->DeleteLocalRef(jni, object);
+		return 2;
+	}
+	size_t unit = r->kind == TG_INPUT_STRING ? sizeof(jchar) : 1;
+	void *data = malloc((size_t)len * unit + 1);
+	if (!data) {
+		(*jni)->DeleteLocalRef(jni, object);
+		return 2;
+	}
+	if (r->kind == TG_INPUT_STRING)
+		(*jni)->GetStringRegion(jni, (jstring)object, 0, len,
+					(jchar *)data);
+	else
+		(*jni)->GetByteArrayRegion(jni, (jbyteArray)object, 0, len,
+					    (jbyte *)data);
+	int result = (*jni)->ExceptionCheck(jni)
+			 ? 2 : input_rule_matches(r, data, (size_t)len);
+	free(data);
+	(*jni)->DeleteLocalRef(jni, object);
+	return result;
+}
+
+static void input_rule_action(JNIEnv *jni, uint64_t key, uint64_t ktime,
+			      uint32_t tid, const input_rule *r, int result)
+{
+	if (result == 0)
+		return;
+	uint8_t action = result == 2 &&
+			 r->on_unknown == TG_INPUT_UNKNOWN_IGNORE
+			 ? 0 : r->action;
+	unsigned char record[24] = {0};
+	wr64(record, key);
+	wr64(record + 8, ktime);
+	wr32(record + 16, tid);
+	record[20] = action;
+	record[21] = (uint8_t)result;
+	ring_write(TG_REC_INPUT_DECISION, record, sizeof(record));
+	if (action == TG_INPUT_TERMINATE_JVM)
+		kill(getpid(), SIGKILL);
+	else if (action == TG_INPUT_DENY) {
+		if ((*jni)->ExceptionCheck(jni))
+			(*jni)->ExceptionClear(jni);
+		jclass error = (*jni)->FindClass(jni,
+					   "java/lang/SecurityException");
+		if (error) {
+			(*jni)->ThrowNew(jni, error,
+					   "Tetragon Java input rule denied call");
+			(*jni)->DeleteLocalRef(jni, error);
+		}
+	}
+}
+
 static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 {
-	(void)jni;
 	(void)klass;
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -2034,6 +2379,9 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 	    (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 	uint32_t tid = (uint32_t)syscall(SYS_gettid);
 	int known = 0;
+	int has_input = 0;
+	uint16_t input_slot = 0;
+	input_rule input = {0};
 	uint64_t loader_id = 0, generation = 0;
 	pthread_mutex_lock(&g_lock);
 	for (method_match *m = g_methods; m; m = m->next)
@@ -2044,6 +2392,11 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 				known = 1;
 				loader_id = m->loader_id;
 				generation = m->generation;
+				if (m->input) {
+					input = *m->input;
+					input_slot = m->input_slot;
+					has_input = 1;
+				}
 				if (!m->scope_only) {
 					unsigned char p[24] = {0};
 					wr64(p, m->key);
@@ -2056,9 +2409,14 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 			break;
 		}
 	pthread_mutex_unlock(&g_lock);
-	if (known)
+	if (known) {
 		scope_enter((uint64_t)key, loader_id, generation);
-	else {
+		if (has_input) {
+			int result = input_rule_result(jni, &input, input_slot);
+			input_rule_action(jni, (uint64_t)key, ktime, tid,
+					  &input, result);
+		}
+	} else {
 		tg_java_scope_transition(TG_SCOPE_ERROR, (uint64_t)key,
 					 g_scope_depth, 0, 0, 0);
 		g_scope_depth = 0;
@@ -2067,9 +2425,22 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 
 static int excluded_class(const char *name)
 {
-	return !name || strncmp(name, "java/", 5) == 0 ||
-	       strncmp(name, "jdk/", 4) == 0 || strncmp(name, "sun/", 4) == 0 ||
-	       strncmp(name, "io/tetragon/", 12) == 0;
+	if (!name || strncmp(name, "io/tetragon/", 12) == 0)
+		return 1;
+	if (strncmp(name, "java/", 5) && strncmp(name, "jdk/", 4) &&
+	    strncmp(name, "sun/", 4))
+		return 0;
+	/* The bootstrap library remains excluded from general method hooks.
+	 * Only an exact, committed input rule may instrument a JDK method.
+	 * This function is called with g_lock held by ClassFileLoadHook.
+	 */
+	for (hook *h = g_hooks; h; h = h->next)
+		if (h->committed && h->kind == TG_HOOK_CLASS &&
+		    eq(h->class_name, name))
+			for (uint16_t i = 0; i < h->nr_methods; i++)
+				if (h->methods[i].input)
+					return 0;
+	return 1;
 }
 
 static void JNICALL class_prepare(jvmtiEnv *jvmti, JNIEnv *jni,
@@ -2316,6 +2687,7 @@ static void cleanup_control_session(void)
 		free(m->class_name);
 		free(m->name);
 		free(m->descriptor);
+		free(m->input);
 		free(m);
 	}
 	g_source_epoch++; /* queued claims belong to the closed control session */
@@ -2445,6 +2817,7 @@ static int handle_command(unsigned char *buf, size_t len)
 			free(old->class_name);
 			free(old->name);
 			free(old->descriptor);
+			free(old->input);
 			free(old);
 		}
 		pthread_mutex_unlock(&g_lock);
@@ -2545,6 +2918,17 @@ static int request_capabilities(void)
 		fprintf(stderr, "tetragon-jvmti: AddCapabilities failed %d\n",
 			err);
 		return -1;
+	}
+	/* An unavailable optional input capability must not break existing
+	 * method events or lower-trust operation enforcement. Input policies
+	 * are rejected when their hook is added instead.
+	 */
+	if (available.can_access_local_variables) {
+		jvmtiCapabilities input = {0};
+		input.can_access_local_variables = 1;
+		g_input_locals_available =
+		    (*g_jvmti)->AddCapabilities(g_jvmti, &input) ==
+		    JVMTI_ERROR_NONE;
 	}
 	return 0;
 }

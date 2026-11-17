@@ -14,7 +14,7 @@ import (
 // in sync). All integers are little-endian, strings are encoded as u16
 // length followed by the bytes.
 
-const ProtoVersion = 5
+const ProtoVersion = 6
 
 // Control channel messages.
 const (
@@ -96,6 +96,7 @@ func readString(data []byte, off *int) (string, error) {
 type HookMethod struct {
 	Name       string
 	Descriptor string
+	Input      *InputRule
 }
 
 type Hook struct {
@@ -136,6 +137,31 @@ func EncodeHook(h Hook) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if method.Input == nil {
+			out = append(out, 0)
+			continue
+		}
+		if method.Descriptor == "" {
+			return nil, fmt.Errorf("Java input rule needs an exact method descriptor")
+		}
+		if err := method.Input.Validate(); err != nil {
+			return nil, err
+		}
+		out = append(out, 1, method.Input.Argument, method.Input.Kind,
+			method.Input.Action, method.Input.OnUnknown, uint8(len(method.Input.AnyOf)))
+		for _, group := range method.Input.AnyOf {
+			out = append(out, uint8(len(group.AllOf)))
+			for _, c := range group.AllOf {
+				out = append(out, c.Operator)
+				var numbers [12]byte
+				binary.LittleEndian.PutUint32(numbers[0:4], uint32(c.Number))
+				binary.LittleEndian.PutUint32(numbers[4:8], uint32(c.Modulus))
+				binary.LittleEndian.PutUint32(numbers[8:12], uint32(c.Offset))
+				out = append(out, numbers[:]...)
+				out = append(out, uint8(len(c.Value)))
+				out = append(out, c.Value...)
+			}
+		}
 	}
 	if len(out)+MsgHdrSize > MsgMaxSize {
 		return nil, fmt.Errorf("encoded Java hook exceeds message limit")
@@ -172,6 +198,59 @@ func DecodeHook(data []byte) (Hook, error) {
 		method.Descriptor, err = readString(data, &off)
 		if err != nil {
 			return Hook{}, err
+		}
+		if off >= len(data) {
+			return Hook{}, fmt.Errorf("truncated Java input rule flag")
+		}
+		hasInput := data[off]
+		off++
+		if hasInput > 1 {
+			return Hook{}, fmt.Errorf("invalid Java input rule flag")
+		}
+		if hasInput == 1 {
+			if method.Descriptor == "" || len(data)-off < 5 {
+				return Hook{}, fmt.Errorf("truncated Java input rule header")
+			}
+			rule := &InputRule{Argument: data[off], Kind: data[off+1],
+				Action: data[off+2], OnUnknown: data[off+3]}
+			groups := int(data[off+4])
+			off += 5
+			if groups == 0 || groups > InputMaxGroups {
+				return Hook{}, fmt.Errorf("invalid Java input group count")
+			}
+			for g := 0; g < groups; g++ {
+				if off >= len(data) {
+					return Hook{}, fmt.Errorf("truncated Java input group")
+				}
+				count := int(data[off])
+				off++
+				if count == 0 || count > InputMaxConditions {
+					return Hook{}, fmt.Errorf("invalid Java input condition count")
+				}
+				group := InputGroup{AllOf: make([]InputCondition, 0, count)}
+				for j := 0; j < count; j++ {
+					if len(data)-off < 14 {
+						return Hook{}, fmt.Errorf("truncated Java input condition")
+					}
+					c := InputCondition{Operator: data[off],
+						Number:  int32(binary.LittleEndian.Uint32(data[off+1 : off+5])),
+						Modulus: int32(binary.LittleEndian.Uint32(data[off+5 : off+9])),
+						Offset:  int32(binary.LittleEndian.Uint32(data[off+9 : off+13]))}
+					valueLen := int(data[off+13])
+					off += 14
+					if valueLen > InputMaxValue || valueLen > len(data)-off {
+						return Hook{}, fmt.Errorf("truncated Java input value")
+					}
+					c.Value = append([]byte(nil), data[off:off+valueLen]...)
+					off += valueLen
+					group.AllOf = append(group.AllOf, c)
+				}
+				rule.AnyOf = append(rule.AnyOf, group)
+			}
+			if err := rule.Validate(); err != nil {
+				return Hook{}, err
+			}
+			method.Input = rule
 		}
 		h.Methods = append(h.Methods, method)
 	}
@@ -220,6 +299,7 @@ const (
 	RecClassDef       = 4
 	RecClassPublished = 5
 	RecClassSource    = 6
+	RecInputDecision  = 7
 	ClassLoadInitial  = 1
 	ClassLoadExisting = 2
 

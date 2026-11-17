@@ -279,6 +279,53 @@ type JavaMethod struct {
 	// +kubebuilder:validation:Optional
 	// JVM method descriptor selecting a single overload, for example (Ljava/lang/String;)Z.
 	Descriptor string `json:"descriptor,omitempty"`
+	// +kubebuilder:validation:Optional
+	// Input evaluates a bounded argument predicate before this method body.
+	// It is independent of java.trust.lowerTrust operation restrictions.
+	Input *JavaInputRule `json:"input,omitempty"`
+}
+
+// JavaInputRule selects one String or byte[] argument of an exact method
+// overload. Any group may match; every condition within a group must match.
+// OnUnknown is mandatory so unavailable or oversized inputs have an explicit
+// policy outcome. Rules are evaluated by the Tetragon JVMTI agent.
+type JavaInputRule struct {
+	// Zero-based argument index, excluding the receiver.
+	// +kubebuilder:validation:Maximum=15
+	Argument uint8 `json:"argument"`
+	// +kubebuilder:validation:Enum=String;ByteArray
+	Kind string `json:"kind"`
+	// +kubebuilder:validation:Enum=LogOnly;Deny;TerminateJVM
+	Action string `json:"action"`
+	// +kubebuilder:validation:Enum=Ignore;ApplyAction
+	OnUnknown string `json:"onUnknown"`
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=4
+	AnyOf []JavaInputGroup `json:"anyOf"`
+}
+
+type JavaInputGroup struct {
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	AllOf []JavaInputCondition `json:"allOf"`
+}
+
+// JavaInputCondition uses UTF-16 code units for String length and positions,
+// and bytes for ByteArray. Values are currently printable ASCII or hex bytes.
+// Offset is zero-based from the start, or negative from the end.
+type JavaInputCondition struct {
+	// +kubebuilder:validation:Enum=LengthAtLeast;LengthAtMost;LengthEquals;LengthModulo;At;Equals;StartsWith;EndsWith;Contains
+	Operator string `json:"operator"`
+	// +kubebuilder:validation:Optional
+	Number int32 `json:"number,omitempty"`
+	// +kubebuilder:validation:Optional
+	Modulus int32 `json:"modulus,omitempty"`
+	// +kubebuilder:validation:Optional
+	Offset int32 `json:"offset,omitempty"`
+	// +kubebuilder:validation:Optional
+	Value string `json:"value,omitempty"`
+	// +kubebuilder:validation:Optional
+	ValueHex string `json:"valueHex,omitempty"`
 }
 
 type JavaPatch struct {

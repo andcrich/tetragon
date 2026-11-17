@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Authors of Tetragon
+#
+# Bounded input-rule example. This detects a byte-array shape at the selected
+# JDK method entry. It does not reproduce or claim to fix an AVX-512 defect.
+# The rule is independent of java.trust lower-trust operation restrictions.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: java-base64-input-shape
+spec:
+  java:
+    targets:
+      processArgsContains:
+        - tetragon-java-input-demo
+    hooks:
+      - class: java.util.Base64$Decoder
+        methods:
+          - name: decode
+            descriptor: "([B[B)I"
+            input:
+              argument: 0
+              kind: ByteArray
+              action: Deny
+              onUnknown: ApplyAction
+              anyOf:
+                - allOf:
+                    - operator: LengthAtLeast
+                      number: 129
+                    - operator: LengthModulo
+                      modulus: 4
+                      number: 1
+                    - operator: At
+                      offset: -1
+                      value: "="
+        message: selected decoder input rule
+        tags:
+          - java-input
