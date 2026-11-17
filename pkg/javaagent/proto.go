@@ -233,7 +233,7 @@ const (
 const (
 	ClassSourceURL uint16 = iota + 1
 	ClassSourceNullDomain
-	ClassSourceNoCodeSource // no CodeSource or no CodeSource location
+	ClassSourceNoCodeSource // no CodeSource or no CodeSource location; origin remains unproven
 	ClassSourceUnavailable
 )
 

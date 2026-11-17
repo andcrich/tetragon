@@ -118,26 +118,14 @@ func TestKnownLowerAndMissingEvidenceStayDistinct(t *testing.T) {
 	}
 }
 
-func TestNonBootstrapDefinitionWithoutArtifactIsMemoryOrigin(t *testing.T) {
+func TestMissingSourceClaimRemainsUnknown(t *testing.T) {
 	e := completeImageEvidence()
+	e.Origin = OriginUnresolved
 	e.Identity.LoaderID = 7
-	for _, kind := range []uint16{ClassSourceNullDomain, ClassSourceNoCodeSource} {
+	for _, kind := range []uint16{ClassSourceNullDomain, ClassSourceNoCodeSource, ClassSourceUnavailable} {
 		e.SourceKind = kind
-		if got := sourceClaimMemoryOrigin(e); got != OriginMemory {
-			t.Errorf("source kind %d: origin %d, want memory", kind, got)
-		}
-	}
-	for _, kind := range []uint16{0, ClassSourceURL, ClassSourceUnavailable} {
-		e.SourceKind = kind
-		if got := sourceClaimMemoryOrigin(e); got != OriginUnresolved {
-			t.Errorf("source kind %d: origin %d, want unresolved", kind, got)
-		}
-	}
-	e.Identity.LoaderID = 0
-	for _, kind := range []uint16{ClassSourceNullDomain, ClassSourceNoCodeSource} {
-		e.SourceKind = kind
-		if got := sourceClaimMemoryOrigin(e); got != OriginUnresolved {
-			t.Errorf("bootstrap source kind %d: origin %d, want unresolved", kind, got)
+		if got := ClassifyClass(e); got.Trust != TrustUnknown {
+			t.Errorf("source kind %d: trust %d, want unknown", kind, got.Trust)
 		}
 	}
 }
