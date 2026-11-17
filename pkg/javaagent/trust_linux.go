@@ -373,12 +373,17 @@ func (c *session) publishTrust(def classDefinition) error {
 					"error", err)
 			}
 		}
+		if candidate.Origin == OriginUnresolved {
+			candidate.Origin = sourceClaimMemoryOrigin(e)
+		}
 		classification := ClassifyClass(candidate).Trust
 		if debug {
 			logger.GetLogger().Info("Java class trust classification",
 				"pid", c.pid, "generation", e.Identity.Generation,
 				"loaderID", e.Identity.LoaderID,
 				"className", def.name,
+				"sourceKind", e.SourceKind,
+				"sourceLoaderKind", e.SourceLoaderKind,
 				"origin", candidate.Origin,
 				"classification", classification,
 				"submissionWitness", witnessed)

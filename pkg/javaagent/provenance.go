@@ -74,6 +74,19 @@ type ClassClassification struct {
 	Reason string
 }
 
+// A non-bootstrap definition whose JVM protection domain has no code source
+// has no artifact to bind to a read-only mount. Its class bytes were supplied
+// to the VM in memory by a loader; the loader may have read or changed those
+// bytes before definition. An unavailable source claim remains unresolved.
+func sourceClaimMemoryOrigin(e ClassEvidence) ClassOrigin {
+	if e.Identity.LoaderID != 0 &&
+		(e.SourceKind == ClassSourceNullDomain ||
+			e.SourceKind == ClassSourceNoCodeSource) {
+		return OriginMemory
+	}
+	return OriginUnresolved
+}
+
 func ClassifyClass(e ClassEvidence) ClassClassification {
 	if e.EvidenceLost || e.Identity.PID == 0 || e.Identity.StartTicks == 0 ||
 		e.Identity.ExecKtime == 0 ||

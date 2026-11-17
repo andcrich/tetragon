@@ -118,6 +118,30 @@ func TestKnownLowerAndMissingEvidenceStayDistinct(t *testing.T) {
 	}
 }
 
+func TestNonBootstrapDefinitionWithoutArtifactIsMemoryOrigin(t *testing.T) {
+	e := completeImageEvidence()
+	e.Identity.LoaderID = 7
+	for _, kind := range []uint16{ClassSourceNullDomain, ClassSourceNoCodeSource} {
+		e.SourceKind = kind
+		if got := sourceClaimMemoryOrigin(e); got != OriginMemory {
+			t.Errorf("source kind %d: origin %d, want memory", kind, got)
+		}
+	}
+	for _, kind := range []uint16{0, ClassSourceURL, ClassSourceUnavailable} {
+		e.SourceKind = kind
+		if got := sourceClaimMemoryOrigin(e); got != OriginUnresolved {
+			t.Errorf("source kind %d: origin %d, want unresolved", kind, got)
+		}
+	}
+	e.Identity.LoaderID = 0
+	for _, kind := range []uint16{ClassSourceNullDomain, ClassSourceNoCodeSource} {
+		e.SourceKind = kind
+		if got := sourceClaimMemoryOrigin(e); got != OriginUnresolved {
+			t.Errorf("bootstrap source kind %d: origin %d, want unresolved", kind, got)
+		}
+	}
+}
+
 func TestEffectiveStackTrustKeepsCallerRestrictions(t *testing.T) {
 	higher := ClassClassification{Trust: TrustHigher}
 	lower := ClassClassification{Trust: TrustLower}
