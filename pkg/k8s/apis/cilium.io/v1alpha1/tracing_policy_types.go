@@ -170,8 +170,8 @@ type TracingPolicySpec struct {
 
 // +kubebuilder:validation:XValidation:rule="has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches) && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables) && size(self.targets.executables) > 0)",message="java needs trust configuration, a hook, patch, or executable target"
 type JavaSpec struct {
-	// Trust describes lower-trust operation restrictions. The backend is not
-	// yet integrated, so this field is schema-only and does not enforce policy.
+	// Trust describes lower-trust operation restrictions backed by the
+	// startup JVMTI source and managed method-scope profile.
 	// +kubebuilder:validation:Optional
 	Trust *JavaTrust `json:"trust,omitempty"`
 	// +kubebuilder:validation:Optional
