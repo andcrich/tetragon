@@ -88,7 +88,8 @@ struct {
 
 /* Opt-in, complete decision trace for a bounded test run. Codes: 0 entry,
  * 1 no valid scope, 2 malformed frame, 3 missing class trust, 4 lower,
- * 5 higher, 6 allow, 7 deny, 8 scope depth. Never part of enforcement.
+ * 5 higher, 6 allow, 7 deny, 8 scope depth. Codes 10-15 identify the
+ * exact invalid-scope field. Never part of enforcement.
  */
 FUNC_INLINE void java_jvmti_debug(const struct java_jvmti_target_value *target,
 					  __u64 generation, __u32 reason)
@@ -130,6 +131,22 @@ FUNC_LOCAL int java_jvmti_operation_matches(void)
 	struct task_struct *task = (void *)get_current_task_btf();
 	struct java_scope_state *state =
 		task_storage_get(&java_scopes, task, 0, 0);
+	if (target->debug) {
+		if (!state)
+			java_jvmti_debug(target, 0, 10);
+		else {
+			if (state->invalid)
+				java_jvmti_debug(target, state->depth, 11);
+			if (state->tgid != tgid)
+				java_jvmti_debug(target, state->tgid, 12);
+			if (state->exec_ktime != exec->key.ktime)
+				java_jvmti_debug(target, state->exec_ktime, 13);
+			if (!state->depth)
+				java_jvmti_debug(target, 0, 14);
+			if (state->depth > JAVA_SCOPE_MAX_DEPTH)
+				java_jvmti_debug(target, state->depth, 15);
+		}
+	}
 	if (!state || state->invalid || state->tgid != tgid ||
 	    state->exec_ktime != exec->key.ktime || !state->depth ||
 	    state->depth > JAVA_SCOPE_MAX_DEPTH) {

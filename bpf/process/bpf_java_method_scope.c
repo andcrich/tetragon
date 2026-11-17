@@ -25,8 +25,13 @@ struct {
 
 char _license[] __attribute__((section("license"), used)) = "Dual BSD/GPL";
 
-FUNC_INLINE void invalidate_scope(struct java_scope_state *state)
+/* Diagnostic image: every marker transition and invalidation is emitted so
+ * a new worker's missing method scope can be traced to its first gap.
+ */
+FUNC_INLINE void invalidate_scope(struct java_scope_state *state, __u32 reason)
 {
+	bpf_printk("tg-scope-invalid tid=%u reason=%u depth=%u",
+		   (__u32)get_current_pid_tgid(), reason, state->depth);
 	state->invalid = 1;
 	state->depth = 0;
 }
@@ -40,11 +45,23 @@ int java_method_scope(struct pt_regs *ctx)
 	if (!exec || !exec->key.ktime)
 		return 0;
 	__u64 exec_ktime = exec->key.ktime;
+	__u32 operation = PT_REGS_PARM1(ctx);
+	__u64 key = PT_REGS_PARM2(ctx);
+	__u32 depth = PT_REGS_PARM3(ctx);
+	__u32 flags = PT_REGS_PARM4(ctx);
+	__u64 loader_id = PT_REGS_PARM5(ctx);
+	__u64 generation = PT_REGS_PARM6(ctx);
+	bpf_printk("tg-scope tid=%u op=%u depth=%u",
+		   (__u32)pid_tgid, operation, depth);
+	bpf_printk("tg-scope key=%llu gen=%llu loader=%llu",
+		   key, generation, loader_id);
 	struct task_struct *task = (void *)get_current_task_btf();
 	struct java_scope_state *state = task_storage_get(
 		&java_scopes, task, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
-	if (!state)
+	if (!state) {
+		bpf_printk("tg-scope-no-storage tid=%u", (__u32)pid_tgid);
 		return 0;
+	}
 	if (state->exec_ktime != exec_ktime || state->tgid != tgid) {
 		state->exec_ktime = exec_ktime;
 		state->tgid = tgid;
@@ -52,24 +69,19 @@ int java_method_scope(struct pt_regs *ctx)
 		state->invalid = 0;
 	}
 	if (state->depth > JAVA_SCOPE_MAX_DEPTH) {
-		invalidate_scope(state);
+		invalidate_scope(state, 1);
 		return 0;
 	}
-	if (state->invalid)
+	if (state->invalid) {
+		bpf_printk("tg-scope-already-invalid tid=%u", (__u32)pid_tgid);
 		return 0;
-
-	__u32 operation = PT_REGS_PARM1(ctx);
-	__u64 key = PT_REGS_PARM2(ctx);
-	__u32 depth = PT_REGS_PARM3(ctx);
-	__u32 flags = PT_REGS_PARM4(ctx);
-	__u64 loader_id = PT_REGS_PARM5(ctx);
-	__u64 generation = PT_REGS_PARM6(ctx);
+	}
 	if (operation == JAVA_SCOPE_ERROR) {
-		invalidate_scope(state);
+		invalidate_scope(state, 2);
 		return 0;
 	}
 	if (!key || !generation || depth > JAVA_SCOPE_MAX_DEPTH || flags > 1) {
-		invalidate_scope(state);
+		invalidate_scope(state, 3);
 		return 0;
 	}
 	struct java_class_identity_key identity_key = {
@@ -82,7 +94,7 @@ int java_method_scope(struct pt_regs *ctx)
 		map_lookup_elem(&jclass_identity, &identity_key);
 	if (!identity || identity->invalid || !identity->published ||
 	    !identity->defining_tid) {
-		invalidate_scope(state);
+		invalidate_scope(state, 4);
 		return 0;
 	}
 	struct java_class_stage_key stage_key = {
@@ -96,12 +108,12 @@ int java_method_scope(struct pt_regs *ctx)
 		map_lookup_elem(&jclass_stage, &stage_key);
 	if (!stage || stage->invalid ||
 	    stage->stage != JAVA_CLASS_STAGE_PUBLISHED) {
-		invalidate_scope(state);
+		invalidate_scope(state, 5);
 		return 0;
 	}
 	if (operation == JAVA_SCOPE_ENTER) {
 		if (!depth) {
-			invalidate_scope(state);
+			invalidate_scope(state, 6);
 			return 0;
 		}
 		/* Keep the mask in BPF even when C bounds checks imply it. */
@@ -129,12 +141,12 @@ int java_method_scope(struct pt_regs *ctx)
 			frame->keys++;
 			return 0;
 		}
-		invalidate_scope(state);
+		invalidate_scope(state, 12);
 		return 0;
 	}
 	if (operation != JAVA_SCOPE_EXIT || state->depth != depth + 1 ||
 	    !state->depth) {
-		invalidate_scope(state);
+		invalidate_scope(state, 13);
 		return 0;
 	}
 	__u32 frame_index = state->depth - 1;
@@ -148,7 +160,7 @@ int java_method_scope(struct pt_regs *ctx)
 	    frame->defining_tid != identity->defining_tid ||
 	    !frame->keys || frame->keys > JAVA_SCOPE_MAX_KEYS ||
 	    frame->policy_keys[last_key_index] != key) {
-		invalidate_scope(state);
+		invalidate_scope(state, 14);
 		return 0;
 	}
 	if (--frame->keys == 0)
