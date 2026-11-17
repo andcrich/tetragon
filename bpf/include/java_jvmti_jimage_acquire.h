@@ -68,6 +68,19 @@ struct java_jimage_frame {
 	__u32 transform_length;
 };
 
+/* Tetragon's BPF memset helper supports at most 128 bytes per call. Keep
+ * this exact frame layout bounded so a larger frame cannot compile into a
+ * verifier-rejected __bpf_trap path.
+ */
+_Static_assert(sizeof(struct java_jimage_frame) == 248,
+	       "Java image frame layout changed");
+
+FUNC_INLINE void native_image_clear_frame(struct java_jimage_frame *frame)
+{
+	memset(frame, 0, 128);
+	memset((char *)frame + 128, 0, sizeof(*frame) - 128);
+}
+
 struct java_jimage_task {
 	__u64 exec_ktime;
 	__u64 epoch;
@@ -140,7 +153,12 @@ FUNC_INLINE struct java_jimage_task *native_image_task(int create)
 	if (!owner)
 		return 0;
 	if (state->exec_ktime != execution || state->epoch != owner->epoch) {
-		memset(state, 0, sizeof(*state));
+		/* Every newly opened frame is cleared before use. Resetting only
+		 * the live depth avoids a >128-byte BPF memset and stale frames
+		 * cannot be reached through native_image_top().
+		 */
+		state->depth = 0;
+		state->overflow = 0;
 		state->exec_ktime = execution;
 		state->epoch = owner->epoch;
 	}
@@ -150,10 +168,17 @@ FUNC_INLINE struct java_jimage_task *native_image_task(int create)
 FUNC_INLINE struct java_jimage_frame *native_image_top(void)
 {
 	struct java_jimage_task *state = native_image_task(0);
-	if (!state || state->overflow || !state->depth ||
-	    state->depth > JAVA_JIMAGE_DEPTH)
+	if (!state || state->overflow || !state->depth)
 		return 0;
-	return &state->frames[(state->depth - 1) & (JAVA_JIMAGE_DEPTH - 1)];
+	__u32 index = state->depth - 1;
+	/* Keep the verifier's bound on the same register used for indexing.
+	 * Without the compiler barrier LLVM bounds-checks a copy of index,
+	 * then multiplies the original unbounded value by the frame size.
+	 */
+	asm volatile("" : "+r"(index));
+	if (index >= JAVA_JIMAGE_DEPTH)
+		return 0;
+	return &state->frames[index];
 }
 
 FUNC_INLINE struct java_jimage_source_key native_image_key(
@@ -190,9 +215,15 @@ int java_image_load_enter(struct pt_regs *ctx)
 		state->overflow++;
 		return 0;
 	}
-	struct java_jimage_frame *frame =
-		&state->frames[state->depth++ & (JAVA_JIMAGE_DEPTH - 1)];
-	memset(frame, 0, sizeof(*frame));
+	__u32 depth = state->depth;
+	asm volatile("" : "+r"(depth));
+	if (depth >= JAVA_JIMAGE_DEPTH) {
+		state->overflow++;
+		return 0;
+	}
+	struct java_jimage_frame *frame = &state->frames[depth];
+	state->depth = depth + 1;
+	native_image_clear_frame(frame);
 	__u64 execution = 0;
 	struct java_native_owner_value *owner = native_owner(
 		get_current_pid_tgid() >> 32, &execution);
@@ -897,8 +928,12 @@ int java_image_load_return(struct pt_regs *ctx)
 	}
 	if (!state->depth || state->depth > JAVA_JIMAGE_DEPTH)
 		return 0;
-	struct java_jimage_frame *frame =
-		&state->frames[--state->depth & (JAVA_JIMAGE_DEPTH - 1)];
+	__u32 index = state->depth - 1;
+	asm volatile("" : "+r"(index));
+	if (index >= JAVA_JIMAGE_DEPTH)
+		return 0;
+	struct java_jimage_frame *frame = &state->frames[index];
+	state->depth = index;
 	if (!frame->invalid && frame->stage == 5 &&
 	    frame->klass && PT_REGS_RC(ctx) == frame->klass &&
 	    frame->constant_pool) {
@@ -928,7 +963,7 @@ int java_image_load_return(struct pt_regs *ctx)
 		struct java_jimage_source_key key = native_image_key(frame);
 		map_delete_elem(&jnative_images, &key);
 	}
-	memset(frame, 0, sizeof(*frame));
+	native_image_clear_frame(frame);
 	return 0;
 }
 
