@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -79,6 +80,8 @@ type trustTargetKey struct {
 type trustTargetValue struct {
 	Armed           uint32
 	MissingEvidence uint32
+	Debug           uint32
+	Reserved        uint32
 }
 
 type trustClassKey struct {
@@ -144,11 +147,10 @@ const (
 )
 
 type trustBinding struct {
-	backend         *TrustBackend
-	target          trustTargetKey
-	published       map[trustClassKey]struct{}
-	native          *nativeCollector
-	sourceDiagCount uint32
+	backend   *TrustBackend
+	target    trustTargetKey
+	published map[trustClassKey]struct{}
+	native    *nativeCollector
 }
 
 // classSubmissionWitness requires the kernel's callback, submission and
@@ -257,6 +259,9 @@ func (c *session) prepareTrust(p Policy) error {
 	value := trustTargetValue{
 		Armed: 1, MissingEvidence: p.Trust.MissingEvidence,
 	}
+	if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+		value.Debug = 1
+	}
 	native, err := startNativeCollector(c.pid, c.startTicks,
 		c.execKtime, p.Trust)
 	if err != nil {
@@ -277,6 +282,12 @@ func (c *session) prepareTrust(p Policy) error {
 		published: make(map[trustClassKey]struct{}),
 		native:    native,
 	}
+	if value.Debug != 0 {
+		logger.GetLogger().Info("Java trust target armed",
+			"pid", c.pid, "execKtime", c.execKtime,
+			"policyID", p.ID,
+			"missingEvidence", p.Trust.MissingEvidence)
+	}
 	return nil
 }
 
@@ -286,18 +297,35 @@ func (c *session) prepareTrust(p Policy) error {
 // exact byte chain required by the native source profile.
 func (c *session) publishTrust(def classDefinition) error {
 	e := def.evidence
+	debug := os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1"
 	if e.LoadKind != ClassLoadInitial || !e.DefinitionPublished {
+		if debug {
+			logger.GetLogger().Info("Java class trust skipped before publication",
+				"pid", c.pid, "generation", e.Identity.Generation,
+				"loadKind", e.LoadKind,
+				"definitionPublished", e.DefinitionPublished)
+		}
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.trustPoison {
+		if debug {
+			logger.GetLogger().Info("Java class trust skipped after evidence loss",
+				"pid", c.pid, "generation", e.Identity.Generation)
+		}
 		return nil
 	}
 	for _, binding := range c.trust {
 		stage, witnessed := classSubmissionWitness(binding.backend, e,
 			def.callbackLen)
 		if !witnessed {
+			if debug {
+				logger.GetLogger().Info("Java class submission witness missing",
+					"pid", c.pid, "generation", e.Identity.Generation,
+					"loaderID", e.Identity.LoaderID,
+					"className", def.name)
+			}
 			continue
 		}
 		candidate := e
@@ -312,9 +340,17 @@ func (c *session) publishTrust(def classDefinition) error {
 		}
 		if candidate.Origin == OriginUnresolved &&
 			e.SourceKind == ClassSourceURL {
-			origin, err := sourceArtifactRole(c.pid, c.startTicks,
-				c.execKtime, e.SourceURL, def.name, def.callbackLen,
-				e.CallbackDigest, binding.backend.SourceReads)
+			var origin ClassOrigin
+			var err error
+			if strings.HasPrefix(e.SourceURL, "jrt:") {
+				origin, err = runtimeModulesRole(c.pid, c.startTicks,
+					c.execKtime, e.SourceURL, binding.native,
+					binding.backend.SourceReads)
+			} else {
+				origin, err = sourceArtifactRole(c.pid, c.startTicks,
+					c.execKtime, e.SourceURL, def.name, def.callbackLen,
+					e.CallbackDigest, binding.backend.SourceReads)
+			}
 			if err == nil {
 				candidate.Origin = origin
 				if origin == OriginReadOnlyImageData {
@@ -322,23 +358,31 @@ func (c *session) publishTrust(def classDefinition) error {
 					candidate.TrustedAgentSubmission = true
 					candidate.AgentTransformed = stage.CallbackSubmittedEqual == 0
 				}
-				if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" &&
-					binding.sourceDiagCount < 256 {
-					binding.sourceDiagCount++
+				if debug {
 					logger.GetLogger().Info("Java loader source backing observed",
 						"pid", c.pid, "generation", e.Identity.Generation,
+						"loaderID", e.Identity.LoaderID,
+						"sourceURL", e.SourceURL,
 						"origin", origin)
 				}
-			} else if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
-				if binding.sourceDiagCount < 256 {
-					binding.sourceDiagCount++
-					logger.GetLogger().Info("Java loader source remains unknown",
-						"pid", c.pid, "generation", e.Identity.Generation,
-						"error", err)
-				}
+			} else if debug {
+				logger.GetLogger().Info("Java loader source remains unknown",
+					"pid", c.pid, "generation", e.Identity.Generation,
+					"loaderID", e.Identity.LoaderID,
+					"sourceURL", e.SourceURL,
+					"error", err)
 			}
 		}
 		classification := ClassifyClass(candidate).Trust
+		if debug {
+			logger.GetLogger().Info("Java class trust classification",
+				"pid", c.pid, "generation", e.Identity.Generation,
+				"loaderID", e.Identity.LoaderID,
+				"className", def.name,
+				"origin", candidate.Origin,
+				"classification", classification,
+				"submissionWitness", witnessed)
+		}
 		if classification == TrustUnknown {
 			continue
 		}
@@ -347,6 +391,11 @@ func (c *session) publishTrust(def classDefinition) error {
 			LoaderID: e.Identity.LoaderID, Generation: e.Identity.Generation,
 		}
 		if _, exists := binding.published[key]; exists {
+			if debug {
+				logger.GetLogger().Info("Java class trust already published",
+					"pid", c.pid, "generation", e.Identity.Generation,
+					"loaderID", e.Identity.LoaderID)
+			}
 			continue
 		}
 		value := trustClassValue{Trust: trustLower}
@@ -357,6 +406,12 @@ func (c *session) publishTrust(def classDefinition) error {
 			return fmt.Errorf("publish exact Java class trust: %w", err)
 		}
 		binding.published[key] = struct{}{}
+		if debug {
+			logger.GetLogger().Info("Java class trust published",
+				"pid", c.pid, "generation", e.Identity.Generation,
+				"loaderID", e.Identity.LoaderID,
+				"trust", value.Trust)
+		}
 	}
 	return nil
 }

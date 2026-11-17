@@ -25,6 +25,8 @@ struct java_jvmti_target_key {
 struct java_jvmti_target_value {
 	__u32 armed;
 	__u32 missing_evidence;
+	__u32 debug;
+	__u32 reserved;
 };
 
 struct java_jvmti_class_key {
@@ -84,6 +86,18 @@ struct {
 	__type(value, struct java_scope_state);
 } java_scopes SEC(".maps");
 
+/* Opt-in, complete decision trace for a bounded test run. Codes: 0 entry,
+ * 1 no valid scope, 2 malformed frame, 3 missing class trust, 4 lower,
+ * 5 higher, 6 allow, 7 deny, 8 scope depth. Never part of enforcement.
+ */
+FUNC_INLINE void java_jvmti_debug(const struct java_jvmti_target_value *target,
+					  __u64 generation, __u32 reason)
+{
+	if (!target->debug)
+		return;
+	bpf_printk("tg-jtrust pid=%u gen=%llu reason=%u",
+		   (__u32)(get_current_pid_tgid() >> 32), generation, reason);
+}
 /* Unknown remains unknown. A policy can apply its lower-trust action to an
  * unknown operation or leave that operation to other policies. Explicitly
  * lower frames always match, even when another frame is unknown.
@@ -96,11 +110,8 @@ FUNC_INLINE int java_jvmti_unknown_matches(
 }
 
 /* The policy-scoped jtrust_classes map contains the final classification
- * after Tetragon has checked the native source, agent byte transitions,
- * parser/publication and ClassPrepare witnesses. The LSM must read that
- * decision for the current execution and generation; repeating the complete
- * proof inside every operation hook exceeds the verifier's instruction
- * budget and does not add a new witness.
+ * from the configured source profile and class publication witnesses. The
+ * LSM reads that decision for the current execution and generation.
  */
 FUNC_LOCAL int java_jvmti_operation_matches(void)
 {
@@ -115,20 +126,30 @@ FUNC_LOCAL int java_jvmti_operation_matches(void)
 		map_lookup_elem(&jtrust_targets, &owner);
 	if (!target || target->armed != 1)
 		return 0;
+	java_jvmti_debug(target, 0, 0);
 	struct task_struct *task = (void *)get_current_task_btf();
 	struct java_scope_state *state =
 		task_storage_get(&java_scopes, task, 0, 0);
 	if (!state || state->invalid || state->tgid != tgid ||
 	    state->exec_ktime != exec->key.ktime || !state->depth ||
-	    state->depth > JAVA_SCOPE_MAX_DEPTH)
-		return java_jvmti_unknown_matches(target);
+	    state->depth > JAVA_SCOPE_MAX_DEPTH) {
+		java_jvmti_debug(target, 0, 1);
+		int matched = java_jvmti_unknown_matches(target);
+		java_jvmti_debug(target, 0, matched ? 7 : 6);
+		return matched;
+	}
+	java_jvmti_debug(target, state->depth, 8);
 	int unknown = 0;
 	for (int i = 0; i < JAVA_SCOPE_MAX_DEPTH; i++) {
 		if (i >= state->depth)
 			break;
 		struct java_scope_frame *frame = &state->frames[i];
+		if (target->debug)
+			bpf_printk("tg-jframe pid=%u gen=%llu loader=%llu",
+				   tgid, frame->generation, frame->loader_id);
 		if (!frame->generation || !frame->keys ||
 		    frame->keys > JAVA_SCOPE_MAX_KEYS) {
+			java_jvmti_debug(target, frame->generation, 2);
 			unknown = 1;
 			continue;
 		}
@@ -140,13 +161,21 @@ FUNC_LOCAL int java_jvmti_operation_matches(void)
 		struct java_jvmti_class_value *trust =
 			map_lookup_elem(&jtrust_classes, &class);
 		if (trust && !trust->reserved &&
-		    trust->trust == JAVA_JVMTI_TRUST_LOWER)
+		    trust->trust == JAVA_JVMTI_TRUST_LOWER) {
+			java_jvmti_debug(target, frame->generation, 4);
+			java_jvmti_debug(target, 0, 7);
 			return 1;
+		}
 		if (!trust || trust->reserved ||
-		    trust->trust != JAVA_JVMTI_TRUST_HIGHER)
+		    trust->trust != JAVA_JVMTI_TRUST_HIGHER) {
+			java_jvmti_debug(target, frame->generation, 3);
 			unknown = 1;
+		} else
+			java_jvmti_debug(target, frame->generation, 5);
 	}
-	return unknown && java_jvmti_unknown_matches(target);
+	int matched = unknown && java_jvmti_unknown_matches(target);
+	java_jvmti_debug(target, 0, matched ? 7 : 6);
+	return matched;
 }
 
 FUNC_INLINE int java_jvmti_exec_matches(void)

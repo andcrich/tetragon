@@ -49,9 +49,10 @@ type ClassEvidence struct {
 	AgentTransformed           bool
 	AgentTransformVerified     bool
 	// LoaderSourceVerified means the loader's reported artifact was
-	// pinned in this JVM's mount namespace, its actual data layer checked,
-	// and the callback digest matched to its class entry. It does not attest
-	// the later JVM parser bytes.
+	// pinned in this JVM's mount namespace and its actual data layer checked.
+	// JAR entries also match the callback digest; jrt module claims use the
+	// pinned runtime modules artifact without per-class byte attestation.
+	// This is an origin profile, not proof of the JVM parser bytes.
 	LoaderSourceVerified bool
 	// TrustedAgentSubmission accepts our pinned JVMTI agent's observed
 	// submission and ClassPrepare transition in the loader-source profile.

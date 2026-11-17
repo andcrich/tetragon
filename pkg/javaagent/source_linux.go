@@ -183,6 +183,25 @@ func (r sourceRoleReaderAt) readChunkRole(dst []byte, off int64) (int, uint32, e
 	return n, observed.Role, nil
 }
 
+func pinnedSourceRole(file *os.File, reads *ebpf.Map) (ClassOrigin, error) {
+	if file == nil || reads == nil {
+		return OriginUnresolved, errors.New("Java source backing inputs unavailable")
+	}
+	var byteAtZero [1]byte
+	_, role, err := (sourceRoleReaderAt{file: file, reads: reads}).readChunkRole(byteAtZero[:], 0)
+	if err != nil {
+		return OriginUnresolved, err
+	}
+	switch role {
+	case sourceRoleLower:
+		return OriginReadOnlyImageData, nil
+	case sourceRoleUpper:
+		return OriginWritableData, nil
+	default:
+		return OriginUnresolved, errors.New("Java source backing role unsupported")
+	}
+}
+
 // sourceArtifactRole checks the backing of the artifact named by this
 // initial class definition's JVM source claim. The policy's loader-origin
 // profile accepts the claim after its callback digest matches one entry in
@@ -198,13 +217,12 @@ func sourceArtifactRole(pid uint32, startTicks, execKtime uint64,
 		return OriginUnresolved, err
 	}
 	defer file.Close()
-	var byteAtZero [1]byte
-	_, role, err := (sourceRoleReaderAt{file: file, reads: reads}).readChunkRole(byteAtZero[:], 0)
+	origin, err := pinnedSourceRole(file, reads)
 	if err != nil {
 		return OriginUnresolved, err
 	}
-	switch role {
-	case sourceRoleLower:
+	switch origin {
+	case OriginReadOnlyImageData:
 		var stat unix.Stat_t
 		if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
 			return OriginUnresolved, err
@@ -214,11 +232,42 @@ func sourceArtifactRole(pid uint32, startTicks, execKtime uint64,
 			return OriginUnresolved, errors.New("JVM class callback does not match read-only JAR entry")
 		}
 		return OriginReadOnlyImageData, nil
-	case sourceRoleUpper:
+	case OriginWritableData:
 		return OriginWritableData, nil
 	default:
 		return OriginUnresolved, errors.New("Java source backing role unsupported")
 	}
+}
+
+// runtimeModulesRole handles jrt:/ module source claims for the exact pinned
+// JDK whose libjvm.so is mapped by this JVM. This profile classifies the
+// module artifact's backing, without asserting per-class JIMAGE/CDS bytes.
+func runtimeModulesRole(pid uint32, startTicks, execKtime uint64,
+	sourceURL string, native *nativeCollector, reads *ebpf.Map) (ClassOrigin, error) {
+	u, err := url.Parse(sourceURL)
+	if err != nil || u.Scheme != "jrt" || u.Host != "" || u.Opaque != "" ||
+		u.RawQuery != "" || u.Fragment != "" || !path.IsAbs(u.Path) ||
+		path.Clean(u.Path) != u.Path || strings.ContainsRune(u.Path, 0) {
+		return OriginUnresolved, errors.New("Java module source is not canonical jrt URL")
+	}
+	if native == nil || native.libraries == nil || native.libraries.jvm == nil {
+		return OriginUnresolved, errors.New("pinned Java runtime library unavailable")
+	}
+	jvmPath := native.libraries.jvm.path
+	serverDir := filepath.Dir(jvmPath)
+	libDir := filepath.Dir(serverDir)
+	if filepath.Base(jvmPath) != "libjvm.so" ||
+		filepath.Base(serverDir) != "server" ||
+		filepath.Base(libDir) != "lib" {
+		return OriginUnresolved, errors.New("mapped Java runtime layout unsupported")
+	}
+	modulesURL := (&url.URL{Scheme: "file", Path: filepath.Join(libDir, "modules")}).String()
+	file, err := openSourceCandidate(pid, startTicks, execKtime, modulesURL)
+	if err != nil {
+		return OriginUnresolved, err
+	}
+	defer file.Close()
+	return pinnedSourceRole(file, reads)
 }
 
 // archiveClassMatches compares callback bytes with one canonical class entry
