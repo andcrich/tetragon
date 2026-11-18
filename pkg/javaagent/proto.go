@@ -14,7 +14,7 @@ import (
 // in sync). All integers are little-endian, strings are encoded as u16
 // length followed by the bytes.
 
-const ProtoVersion = 6
+const ProtoVersion = 7
 
 // Control channel messages.
 const (
@@ -305,7 +305,7 @@ const (
 
 	recMethodDefSize   = RecHdrSize + 40 // fixed part, strings follow
 	recMethodEntrySize = RecHdrSize + 24
-	recClassDefSize    = RecHdrSize + 56
+	recClassDefSize    = RecHdrSize + 60
 )
 
 // ClassSource records report the JVM's source claim for one definition.

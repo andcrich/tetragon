@@ -452,7 +452,9 @@ func (c *session) retryPendingTrust() error {
 			delete(c.trustPending, generation)
 			continue
 		}
+		c.classMu.RLock()
 		def, ok := c.classes[generation]
+		c.classMu.RUnlock()
 		if !ok || !def.evidence.DefinitionPublished {
 			delete(c.trustPending, generation)
 			continue

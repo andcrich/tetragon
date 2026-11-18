@@ -47,6 +47,28 @@ func TestPolicyHandlerRejectsTrustUntilBackend(t *testing.T) {
 	require.ErrorContains(t, err, "lower-trust backend is not integrated")
 }
 
+func TestInventoryOnlyPolicyLoadsWithoutBPFPrograms(t *testing.T) {
+	previousProcFS, previousAgent := option.Config.ProcFS, option.Config.JavaAgentPath
+	option.Config.ProcFS = "/proc"
+	option.Config.JavaAgentPath = filepath.Join(t.TempDir(), "tetragon-jvmti.so")
+	t.Cleanup(func() {
+		option.Config.ProcFS, option.Config.JavaAgentPath = previousProcFS, previousAgent
+	})
+	require.NoError(t, os.WriteFile(option.Config.JavaAgentPath, []byte("agent fixture"), 0555))
+	policy := &api.TracingPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "inventory-only"},
+		Spec:       api.TracingPolicySpec{Java: &api.JavaSpec{Inventory: true}},
+	}
+	result, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
+	require.NoError(t, err)
+	sensor, ok := result.(*javaSensor)
+	require.True(t, ok)
+	require.True(t, sensor.agentEnabled)
+	require.Empty(t, sensor.Progs)
+	require.Empty(t, sensor.Maps)
+	require.Empty(t, sensor.policy.Hooks)
+}
+
 func TestJavaPolicyRejectsPrivatePIDNamespace(t *testing.T) {
 	hostProc := t.TempDir()
 	nsDir := filepath.Join(hostProc, "1", "ns")

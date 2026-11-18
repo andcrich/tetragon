@@ -134,9 +134,12 @@ func TestMethodDefinitionAndEntrySubmission(t *testing.T) {
 		binary.LittleEndian.PutUint16(class[20:22], 3)
 		binary.LittleEndian.PutUint16(class[22:24], source.kind)
 		class[24] = 0xab
-		copy(class[56:], "a/B")
+		binary.LittleEndian.PutUint16(class[56:58], 0)
+		binary.LittleEndian.PutUint16(class[58:60], 65)
+		copy(class[60:], "a/B")
 		require.NoError(t, c.classDef(class))
 		require.Equal(t, byte(0xab), c.classes[source.generation].evidence.CallbackDigest[0])
+		require.Equal(t, uint16(65), c.classes[source.generation].classFileMajor)
 		require.Equal(t, TrustUnknown, ClassifyClass(c.classes[source.generation].evidence).Trust)
 	}
 	def := make([]byte, 56) // 40 bytes fixed, 9 bytes of strings, and padding.
@@ -218,7 +221,7 @@ func TestClassPublicationRequiresExactInitialDefinition(t *testing.T) {
 		binary.LittleEndian.PutUint32(class[16:20], 128)
 		binary.LittleEndian.PutUint16(class[20:22], 3)
 		binary.LittleEndian.PutUint16(class[22:24], source.kind)
-		copy(class[56:], "a/B")
+		copy(class[60:], "a/B")
 		require.NoError(t, c.classDef(class))
 	}
 	publication := make([]byte, 24)

@@ -1863,6 +1863,12 @@ spec:
                         rule: has(self.class) != has(self.classPrefix)
                     maxItems: 64
                     type: array
+                  inventory:
+                    description: |-
+                      Inventory observes class definitions in selected JVMs without adding
+                      method hooks or enforcement. Observed definitions are not necessarily
+                      still loaded, and source claims alone do not establish trust.
+                    type: boolean
                   patches:
                     description: A list of class replacements applied to the target
                       JVMs.
@@ -1905,8 +1911,8 @@ spec:
                     type: object
                 type: object
                 x-kubernetes-validations:
-                - message: java needs trust configuration, a hook, patch, or executable target
-                  rule: has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches)
+                - message: java needs inventory, trust configuration, a hook, patch, or executable target
+                  rule: (has(self.inventory) && self.inventory) || has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches)
                     && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables)
                     && size(self.targets.executables) > 0)
               kprobes:
