@@ -64,6 +64,7 @@ func TestInventoryOnlyPolicyLoadsWithoutBPFPrograms(t *testing.T) {
 	sensor, ok := result.(*javaSensor)
 	require.True(t, ok)
 	require.True(t, sensor.agentEnabled)
+	require.True(t, sensor.policy.Inventory)
 	require.Empty(t, sensor.Progs)
 	require.Empty(t, sensor.Maps)
 	require.Empty(t, sensor.policy.Hooks)

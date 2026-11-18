@@ -279,6 +279,8 @@ func CheckerFromEvent(event Event) (EventChecker, error) {
 		return NewProcessUsdtChecker("").FromProcessUsdt(ev), nil
 	case *tetragon.ProcessJava:
 		return NewProcessJavaChecker("").FromProcessJava(ev), nil
+	case *tetragon.ProcessJavaClass:
+		return NewProcessJavaClassChecker("").FromProcessJavaClass(ev), nil
 	case *tetragon.ProcessLsm:
 		return NewProcessLsmChecker("").FromProcessLsm(ev), nil
 	case *tetragon.Test:
@@ -347,6 +349,8 @@ func EventFromResponse(response *tetragon.GetEventsResponse) (Event, error) {
 		return ev.ProcessUsdt, nil
 	case *tetragon.GetEventsResponse_ProcessJava:
 		return ev.ProcessJava, nil
+	case *tetragon.GetEventsResponse_ProcessJavaClass:
+		return ev.ProcessJavaClass, nil
 	case *tetragon.GetEventsResponse_ProcessLsm:
 		return ev.ProcessLsm, nil
 	case *tetragon.GetEventsResponse_Test:
@@ -2492,6 +2496,454 @@ func (checker *ProcessJavaChecker) FromProcessJava(event *tetragon.ProcessJava) 
 	return checker
 }
 
+// ProcessJavaClassChecker implements a checker struct to check a ProcessJavaClass event
+type ProcessJavaClassChecker struct {
+	CheckerName             string                       `json:"checkerName"`
+	Process                 *ProcessChecker              `json:"process,omitempty"`
+	Pid                     *uint32                      `json:"pid,omitempty"`
+	StartTicks              *uint64                      `json:"startTicks,omitempty"`
+	ExecKtime               *uint64                      `json:"execKtime,omitempty"`
+	LoaderId                *uint64                      `json:"loaderId,omitempty"`
+	Generation              *uint64                      `json:"generation,omitempty"`
+	ClassName               *stringmatcher.StringMatcher `json:"className,omitempty"`
+	ClassFileMajor          *uint32                      `json:"classFileMajor,omitempty"`
+	ClassFileMinor          *uint32                      `json:"classFileMinor,omitempty"`
+	CallbackByteLength      *uint32                      `json:"callbackByteLength,omitempty"`
+	CallbackSha256          *bytesmatcher.BytesMatcher   `json:"callbackSha256,omitempty"`
+	CallbackDigestAvailable *bool                        `json:"callbackDigestAvailable,omitempty"`
+	LoadKind                *uint32                      `json:"loadKind,omitempty"`
+	UpdateKind              *JavaClassUpdateKindChecker  `json:"updateKind,omitempty"`
+	DefinitionPublished     *bool                        `json:"definitionPublished,omitempty"`
+	DefiningTid             *uint32                      `json:"definingTid,omitempty"`
+	SourceKind              *uint32                      `json:"sourceKind,omitempty"`
+	SourceLoaderKind        *uint32                      `json:"sourceLoaderKind,omitempty"`
+	SourceUrl               *stringmatcher.StringMatcher `json:"sourceUrl,omitempty"`
+	StartupCapture          *bool                        `json:"startupCapture,omitempty"`
+	DroppedDefinitions      *uint64                      `json:"droppedDefinitions,omitempty"`
+	DroppedSourceClaims     *uint64                      `json:"droppedSourceClaims,omitempty"`
+	DroppedExportEvents     *uint64                      `json:"droppedExportEvents,omitempty"`
+	PolicyName              *stringmatcher.StringMatcher `json:"policyName,omitempty"`
+	JvmVersion              *stringmatcher.StringMatcher `json:"jvmVersion,omitempty"`
+}
+
+// CheckEvent checks a single event and implements the EventChecker interface
+func (checker *ProcessJavaClassChecker) CheckEvent(event Event) error {
+	if ev, ok := event.(*tetragon.ProcessJavaClass); ok {
+		return checker.Check(ev)
+	}
+	return fmt.Errorf("%s: %T is not a ProcessJavaClass event", CheckerLogPrefix(checker), event)
+}
+
+// CheckResponse checks a single gRPC response and implements the EventChecker interface
+func (checker *ProcessJavaClassChecker) CheckResponse(response *tetragon.GetEventsResponse) error {
+	event, err := EventFromResponse(response)
+	if err != nil {
+		return err
+	}
+	return checker.CheckEvent(event)
+}
+
+// NewProcessJavaClassChecker creates a new ProcessJavaClassChecker
+func NewProcessJavaClassChecker(name string) *ProcessJavaClassChecker {
+	return &ProcessJavaClassChecker{CheckerName: name}
+}
+
+// Get the name associated with the checker
+func (checker *ProcessJavaClassChecker) GetCheckerName() string {
+	return checker.CheckerName
+}
+
+// Get the type of the checker as a string
+func (checker *ProcessJavaClassChecker) GetCheckerType() string {
+	return "ProcessJavaClassChecker"
+}
+
+// Check checks a ProcessJavaClass event
+func (checker *ProcessJavaClassChecker) Check(event *tetragon.ProcessJavaClass) error {
+	if event == nil {
+		return fmt.Errorf("%s: ProcessJavaClass event is nil", CheckerLogPrefix(checker))
+	}
+
+	fieldChecks := func() error {
+		if checker.Process != nil {
+			if err := checker.Process.Check(event.Process); err != nil {
+				return fmt.Errorf("Process check failed: %w", err)
+			}
+		}
+		if checker.Pid != nil {
+			if *checker.Pid != event.Pid {
+				return fmt.Errorf("Pid has value %d which does not match expected value %d", event.Pid, *checker.Pid)
+			}
+		}
+		if checker.StartTicks != nil {
+			if *checker.StartTicks != event.StartTicks {
+				return fmt.Errorf("StartTicks has value %d which does not match expected value %d", event.StartTicks, *checker.StartTicks)
+			}
+		}
+		if checker.ExecKtime != nil {
+			if *checker.ExecKtime != event.ExecKtime {
+				return fmt.Errorf("ExecKtime has value %d which does not match expected value %d", event.ExecKtime, *checker.ExecKtime)
+			}
+		}
+		if checker.LoaderId != nil {
+			if *checker.LoaderId != event.LoaderId {
+				return fmt.Errorf("LoaderId has value %d which does not match expected value %d", event.LoaderId, *checker.LoaderId)
+			}
+		}
+		if checker.Generation != nil {
+			if *checker.Generation != event.Generation {
+				return fmt.Errorf("Generation has value %d which does not match expected value %d", event.Generation, *checker.Generation)
+			}
+		}
+		if checker.ClassName != nil {
+			if err := checker.ClassName.Match(event.ClassName); err != nil {
+				return fmt.Errorf("ClassName check failed: %w", err)
+			}
+		}
+		if checker.ClassFileMajor != nil {
+			if *checker.ClassFileMajor != event.ClassFileMajor {
+				return fmt.Errorf("ClassFileMajor has value %d which does not match expected value %d", event.ClassFileMajor, *checker.ClassFileMajor)
+			}
+		}
+		if checker.ClassFileMinor != nil {
+			if *checker.ClassFileMinor != event.ClassFileMinor {
+				return fmt.Errorf("ClassFileMinor has value %d which does not match expected value %d", event.ClassFileMinor, *checker.ClassFileMinor)
+			}
+		}
+		if checker.CallbackByteLength != nil {
+			if *checker.CallbackByteLength != event.CallbackByteLength {
+				return fmt.Errorf("CallbackByteLength has value %d which does not match expected value %d", event.CallbackByteLength, *checker.CallbackByteLength)
+			}
+		}
+		if checker.CallbackSha256 != nil {
+			if err := checker.CallbackSha256.Match(event.CallbackSha256); err != nil {
+				return fmt.Errorf("CallbackSha256 check failed: %w", err)
+			}
+		}
+		if checker.CallbackDigestAvailable != nil {
+			if *checker.CallbackDigestAvailable != event.CallbackDigestAvailable {
+				return fmt.Errorf("CallbackDigestAvailable has value %t which does not match expected value %t", event.CallbackDigestAvailable, *checker.CallbackDigestAvailable)
+			}
+		}
+		if checker.LoadKind != nil {
+			if *checker.LoadKind != event.LoadKind {
+				return fmt.Errorf("LoadKind has value %d which does not match expected value %d", event.LoadKind, *checker.LoadKind)
+			}
+		}
+		if checker.UpdateKind != nil {
+			if err := checker.UpdateKind.Check(&event.UpdateKind); err != nil {
+				return fmt.Errorf("UpdateKind check failed: %w", err)
+			}
+		}
+		if checker.DefinitionPublished != nil {
+			if *checker.DefinitionPublished != event.DefinitionPublished {
+				return fmt.Errorf("DefinitionPublished has value %t which does not match expected value %t", event.DefinitionPublished, *checker.DefinitionPublished)
+			}
+		}
+		if checker.DefiningTid != nil {
+			if *checker.DefiningTid != event.DefiningTid {
+				return fmt.Errorf("DefiningTid has value %d which does not match expected value %d", event.DefiningTid, *checker.DefiningTid)
+			}
+		}
+		if checker.SourceKind != nil {
+			if *checker.SourceKind != event.SourceKind {
+				return fmt.Errorf("SourceKind has value %d which does not match expected value %d", event.SourceKind, *checker.SourceKind)
+			}
+		}
+		if checker.SourceLoaderKind != nil {
+			if *checker.SourceLoaderKind != event.SourceLoaderKind {
+				return fmt.Errorf("SourceLoaderKind has value %d which does not match expected value %d", event.SourceLoaderKind, *checker.SourceLoaderKind)
+			}
+		}
+		if checker.SourceUrl != nil {
+			if err := checker.SourceUrl.Match(event.SourceUrl); err != nil {
+				return fmt.Errorf("SourceUrl check failed: %w", err)
+			}
+		}
+		if checker.StartupCapture != nil {
+			if *checker.StartupCapture != event.StartupCapture {
+				return fmt.Errorf("StartupCapture has value %t which does not match expected value %t", event.StartupCapture, *checker.StartupCapture)
+			}
+		}
+		if checker.DroppedDefinitions != nil {
+			if *checker.DroppedDefinitions != event.DroppedDefinitions {
+				return fmt.Errorf("DroppedDefinitions has value %d which does not match expected value %d", event.DroppedDefinitions, *checker.DroppedDefinitions)
+			}
+		}
+		if checker.DroppedSourceClaims != nil {
+			if *checker.DroppedSourceClaims != event.DroppedSourceClaims {
+				return fmt.Errorf("DroppedSourceClaims has value %d which does not match expected value %d", event.DroppedSourceClaims, *checker.DroppedSourceClaims)
+			}
+		}
+		if checker.DroppedExportEvents != nil {
+			if *checker.DroppedExportEvents != event.DroppedExportEvents {
+				return fmt.Errorf("DroppedExportEvents has value %d which does not match expected value %d", event.DroppedExportEvents, *checker.DroppedExportEvents)
+			}
+		}
+		if checker.PolicyName != nil {
+			if err := checker.PolicyName.Match(event.PolicyName); err != nil {
+				return fmt.Errorf("PolicyName check failed: %w", err)
+			}
+		}
+		if checker.JvmVersion != nil {
+			if err := checker.JvmVersion.Match(event.JvmVersion); err != nil {
+				return fmt.Errorf("JvmVersion check failed: %w", err)
+			}
+		}
+		return nil
+	}
+	if err := fieldChecks(); err != nil {
+		return fmt.Errorf("%s: %w", CheckerLogPrefix(checker), err)
+	}
+	return nil
+}
+
+// WithProcess adds a Process check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithProcess(check *ProcessChecker) *ProcessJavaClassChecker {
+	checker.Process = check
+	return checker
+}
+
+// UnsetProcess unsets the Process check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) UnsetProcess() *ProcessJavaClassChecker {
+	checker.Process = nil
+	return checker
+}
+
+// WithPid adds a Pid check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithPid(check uint32) *ProcessJavaClassChecker {
+	checker.Pid = &check
+	return checker
+}
+
+// WithStartTicks adds a StartTicks check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithStartTicks(check uint64) *ProcessJavaClassChecker {
+	checker.StartTicks = &check
+	return checker
+}
+
+// WithExecKtime adds a ExecKtime check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithExecKtime(check uint64) *ProcessJavaClassChecker {
+	checker.ExecKtime = &check
+	return checker
+}
+
+// WithLoaderId adds a LoaderId check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithLoaderId(check uint64) *ProcessJavaClassChecker {
+	checker.LoaderId = &check
+	return checker
+}
+
+// WithGeneration adds a Generation check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithGeneration(check uint64) *ProcessJavaClassChecker {
+	checker.Generation = &check
+	return checker
+}
+
+// WithClassName adds a ClassName check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithClassName(check *stringmatcher.StringMatcher) *ProcessJavaClassChecker {
+	checker.ClassName = check
+	return checker
+}
+
+// WithClassFileMajor adds a ClassFileMajor check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithClassFileMajor(check uint32) *ProcessJavaClassChecker {
+	checker.ClassFileMajor = &check
+	return checker
+}
+
+// WithClassFileMinor adds a ClassFileMinor check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithClassFileMinor(check uint32) *ProcessJavaClassChecker {
+	checker.ClassFileMinor = &check
+	return checker
+}
+
+// WithCallbackByteLength adds a CallbackByteLength check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithCallbackByteLength(check uint32) *ProcessJavaClassChecker {
+	checker.CallbackByteLength = &check
+	return checker
+}
+
+// WithCallbackSha256 adds a CallbackSha256 check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithCallbackSha256(check *bytesmatcher.BytesMatcher) *ProcessJavaClassChecker {
+	checker.CallbackSha256 = check
+	return checker
+}
+
+// WithCallbackDigestAvailable adds a CallbackDigestAvailable check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithCallbackDigestAvailable(check bool) *ProcessJavaClassChecker {
+	checker.CallbackDigestAvailable = &check
+	return checker
+}
+
+// WithLoadKind adds a LoadKind check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithLoadKind(check uint32) *ProcessJavaClassChecker {
+	checker.LoadKind = &check
+	return checker
+}
+
+// WithUpdateKind adds a UpdateKind check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithUpdateKind(check tetragon.JavaClassUpdateKind) *ProcessJavaClassChecker {
+	wrappedCheck := JavaClassUpdateKindChecker(check)
+	checker.UpdateKind = &wrappedCheck
+	return checker
+}
+
+// WithDefinitionPublished adds a DefinitionPublished check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithDefinitionPublished(check bool) *ProcessJavaClassChecker {
+	checker.DefinitionPublished = &check
+	return checker
+}
+
+// WithDefiningTid adds a DefiningTid check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithDefiningTid(check uint32) *ProcessJavaClassChecker {
+	checker.DefiningTid = &check
+	return checker
+}
+
+// WithSourceKind adds a SourceKind check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithSourceKind(check uint32) *ProcessJavaClassChecker {
+	checker.SourceKind = &check
+	return checker
+}
+
+// WithSourceLoaderKind adds a SourceLoaderKind check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithSourceLoaderKind(check uint32) *ProcessJavaClassChecker {
+	checker.SourceLoaderKind = &check
+	return checker
+}
+
+// WithSourceUrl adds a SourceUrl check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithSourceUrl(check *stringmatcher.StringMatcher) *ProcessJavaClassChecker {
+	checker.SourceUrl = check
+	return checker
+}
+
+// WithStartupCapture adds a StartupCapture check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithStartupCapture(check bool) *ProcessJavaClassChecker {
+	checker.StartupCapture = &check
+	return checker
+}
+
+// WithDroppedDefinitions adds a DroppedDefinitions check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithDroppedDefinitions(check uint64) *ProcessJavaClassChecker {
+	checker.DroppedDefinitions = &check
+	return checker
+}
+
+// WithDroppedSourceClaims adds a DroppedSourceClaims check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithDroppedSourceClaims(check uint64) *ProcessJavaClassChecker {
+	checker.DroppedSourceClaims = &check
+	return checker
+}
+
+// WithDroppedExportEvents adds a DroppedExportEvents check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithDroppedExportEvents(check uint64) *ProcessJavaClassChecker {
+	checker.DroppedExportEvents = &check
+	return checker
+}
+
+// WithPolicyName adds a PolicyName check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithPolicyName(check *stringmatcher.StringMatcher) *ProcessJavaClassChecker {
+	checker.PolicyName = check
+	return checker
+}
+
+// WithJvmVersion adds a JvmVersion check to the ProcessJavaClassChecker
+func (checker *ProcessJavaClassChecker) WithJvmVersion(check *stringmatcher.StringMatcher) *ProcessJavaClassChecker {
+	checker.JvmVersion = check
+	return checker
+}
+
+//FromProcessJavaClass populates the ProcessJavaClassChecker using data from a ProcessJavaClass event
+func (checker *ProcessJavaClassChecker) FromProcessJavaClass(event *tetragon.ProcessJavaClass) *ProcessJavaClassChecker {
+	if event == nil {
+		return checker
+	}
+	if event.Process != nil {
+		checker.Process = NewProcessChecker().FromProcess(event.Process)
+	}
+	{
+		val := event.Pid
+		checker.Pid = &val
+	}
+	{
+		val := event.StartTicks
+		checker.StartTicks = &val
+	}
+	{
+		val := event.ExecKtime
+		checker.ExecKtime = &val
+	}
+	{
+		val := event.LoaderId
+		checker.LoaderId = &val
+	}
+	{
+		val := event.Generation
+		checker.Generation = &val
+	}
+	checker.ClassName = stringmatcher.Full(event.ClassName)
+	{
+		val := event.ClassFileMajor
+		checker.ClassFileMajor = &val
+	}
+	{
+		val := event.ClassFileMinor
+		checker.ClassFileMinor = &val
+	}
+	{
+		val := event.CallbackByteLength
+		checker.CallbackByteLength = &val
+	}
+	checker.CallbackSha256 = bytesmatcher.Full(event.CallbackSha256)
+	{
+		val := event.CallbackDigestAvailable
+		checker.CallbackDigestAvailable = &val
+	}
+	{
+		val := event.LoadKind
+		checker.LoadKind = &val
+	}
+	checker.UpdateKind = NewJavaClassUpdateKindChecker(event.UpdateKind)
+	{
+		val := event.DefinitionPublished
+		checker.DefinitionPublished = &val
+	}
+	{
+		val := event.DefiningTid
+		checker.DefiningTid = &val
+	}
+	{
+		val := event.SourceKind
+		checker.SourceKind = &val
+	}
+	{
+		val := event.SourceLoaderKind
+		checker.SourceLoaderKind = &val
+	}
+	checker.SourceUrl = stringmatcher.Full(event.SourceUrl)
+	{
+		val := event.StartupCapture
+		checker.StartupCapture = &val
+	}
+	{
+		val := event.DroppedDefinitions
+		checker.DroppedDefinitions = &val
+	}
+	{
+		val := event.DroppedSourceClaims
+		checker.DroppedSourceClaims = &val
+	}
+	{
+		val := event.DroppedExportEvents
+		checker.DroppedExportEvents = &val
+	}
+	checker.PolicyName = stringmatcher.Full(event.PolicyName)
+	checker.JvmVersion = stringmatcher.Full(event.JvmVersion)
+	return checker
+}
+
 // ProcessLsmChecker implements a checker struct to check a ProcessLsm event
 type ProcessLsmChecker struct {
 	CheckerName  string                       `json:"checkerName"`
@@ -3195,6 +3647,8 @@ func UnsetProcessChecks(checker MultiEventChecker) {
 		case *ProcessUsdtChecker:
 			v.UnsetProcess()
 		case *ProcessJavaChecker:
+			v.UnsetProcess()
+		case *ProcessJavaClassChecker:
 			v.UnsetProcess()
 		case *ProcessLsmChecker:
 			v.UnsetProcess()
@@ -8547,6 +9001,58 @@ func (enum *KprobeActionChecker) Check(val *tetragon.KprobeAction) error {
 	}
 	if *enum != KprobeActionChecker(*val) {
 		return fmt.Errorf("KprobeActionChecker: KprobeAction has value %s which does not match expected value %s", (*val), tetragon.KprobeAction(*enum))
+	}
+	return nil
+}
+
+// JavaClassUpdateKindChecker checks a tetragon.JavaClassUpdateKind
+type JavaClassUpdateKindChecker tetragon.JavaClassUpdateKind
+
+// MarshalJSON implements json.Marshaler interface
+func (enum JavaClassUpdateKindChecker) MarshalJSON() ([]byte, error) {
+	if name, ok := tetragon.JavaClassUpdateKind_name[int32(enum)]; ok {
+		name = strings.TrimPrefix(name, "JAVA_CLASS_UPDATE_")
+		return json.Marshal(name)
+	}
+
+	return nil, fmt.Errorf("Unknown JavaClassUpdateKind %d", enum)
+}
+
+// UnmarshalJSON implements json.Unmarshaler interface
+func (enum *JavaClassUpdateKindChecker) UnmarshalJSON(b []byte) error {
+	var str string
+	if err := yaml.UnmarshalStrict(b, &str); err != nil {
+		return err
+	}
+
+	// Convert to uppercase if not already
+	str = strings.ToUpper(str)
+
+	// Look up the value from the enum values map
+	if n, ok := tetragon.JavaClassUpdateKind_value[str]; ok {
+		*enum = JavaClassUpdateKindChecker(n)
+	} else if n, ok := tetragon.JavaClassUpdateKind_value["JAVA_CLASS_UPDATE_"+str]; ok {
+		*enum = JavaClassUpdateKindChecker(n)
+	} else {
+		return fmt.Errorf("Unknown JavaClassUpdateKind %s", str)
+	}
+
+	return nil
+}
+
+// NewJavaClassUpdateKindChecker creates a new JavaClassUpdateKindChecker
+func NewJavaClassUpdateKindChecker(val tetragon.JavaClassUpdateKind) *JavaClassUpdateKindChecker {
+	enum := JavaClassUpdateKindChecker(val)
+	return &enum
+}
+
+// Check checks a JavaClassUpdateKind against the checker
+func (enum *JavaClassUpdateKindChecker) Check(val *tetragon.JavaClassUpdateKind) error {
+	if val == nil {
+		return fmt.Errorf("JavaClassUpdateKindChecker: JavaClassUpdateKind is nil and does not match expected value %s", tetragon.JavaClassUpdateKind(*enum))
+	}
+	if *enum != JavaClassUpdateKindChecker(*val) {
+		return fmt.Errorf("JavaClassUpdateKindChecker: JavaClassUpdateKind has value %s which does not match expected value %s", (*val), tetragon.JavaClassUpdateKind(*enum))
 	}
 	return nil
 }

@@ -41,6 +41,7 @@ type EventSink func(
 type Policy struct {
 	ID           uint32
 	Name         string
+	Inventory    bool
 	Hooks        []Hook
 	Meta         map[uint32]HookMetadata
 	Executables  []string
@@ -56,6 +57,7 @@ type HookMetadata struct {
 type Server struct {
 	path       string
 	sink       EventSink
+	classSink  ClassEventSink
 	updateMu   sync.Mutex
 	mu         sync.Mutex
 	policies   map[uint32]Policy
@@ -74,24 +76,25 @@ type processKey struct {
 }
 
 type session struct {
-	server       *Server
-	conn         *net.UnixConn
-	pid          uint32
-	startTicks   uint64
-	execKtime    uint64
-	jvmVersion   string
-	startup      bool
-	gcEvents     bool
-	ring         *Ring
-	mu           sync.Mutex
-	classMu      sync.RWMutex // protects classes from inventory readers
-	seq          uint32
-	methods      map[uint64]methodDefinition
-	classes      map[uint64]classDefinition // definition generation -> unproven evidence
-	trustPending map[uint64]time.Time       // bounded retry after native define returns
-	applied      map[uint32]bool
-	trust        map[uint32]*trustBinding
-	trustPoison  bool
+	server             *Server
+	conn               *net.UnixConn
+	pid                uint32
+	startTicks         uint64
+	execKtime          uint64
+	jvmVersion         string
+	startup            bool
+	gcEvents           bool
+	classExportDropped atomic.Uint64 // observer queue loss for this JVM session
+	ring               *Ring
+	mu                 sync.Mutex
+	classMu            sync.RWMutex // protects classes from inventory readers
+	seq                uint32
+	methods            map[uint64]methodDefinition
+	classes            map[uint64]classDefinition // definition generation -> unproven evidence
+	trustPending       map[uint64]time.Time       // bounded retry after native define returns
+	applied            map[uint32]bool
+	trust              map[uint32]*trustBinding
+	trustPoison        bool
 }
 
 const maxClassDefinitions = 65536
@@ -771,11 +774,12 @@ func (c *session) classDef(data []byte) error {
 		}
 	}
 	c.classMu.Lock()
-	defer c.classMu.Unlock()
 	if _, exists := c.classes[generation]; exists {
+		c.classMu.Unlock()
 		return fmt.Errorf("reused Java class definition generation %d", generation)
 	}
 	if len(c.classes) >= maxClassDefinitions {
+		c.classMu.Unlock()
 		return fmt.Errorf("Java class definition capacity exceeded")
 	}
 	if loadKind == ClassLoadExisting {
@@ -801,6 +805,8 @@ func (c *session) classDef(data []byte) error {
 	definition := c.classes[generation]
 	copy(definition.evidence.CallbackDigest[:], data[24:56])
 	c.classes[generation] = definition
+	c.classMu.Unlock()
+	c.emitClassUpdate(ClassUpdateDefinition, definition)
 	return nil
 }
 
@@ -829,6 +835,7 @@ func (c *session) classPublished(data []byte) error {
 	definition.evidence.Identity.DefiningTID = definingTID
 	c.classes[generation] = definition
 	c.classMu.Unlock()
+	c.emitClassUpdate(ClassUpdatePublication, definition)
 	if err := c.publishTrust(definition); err != nil {
 		return err
 	}
@@ -879,6 +886,7 @@ func (c *session) classSource(data []byte) error {
 	definition.evidence.SourceURL = string(data[24:used])
 	c.classes[generation] = definition
 	c.classMu.Unlock()
+	c.emitClassUpdate(ClassUpdateSourceClaim, definition)
 	return c.publishTrust(definition)
 }
 

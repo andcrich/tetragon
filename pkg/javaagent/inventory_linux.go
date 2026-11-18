@@ -74,21 +74,7 @@ func (s *Server) ClassInventory() []ClassInventorySnapshot {
 		c.classMu.RLock()
 		snapshot.Classes = make([]ObservedClass, 0, len(c.classes))
 		for _, definition := range c.classes {
-			e := definition.evidence
-			snapshot.Classes = append(snapshot.Classes, ObservedClass{
-				LoaderID: e.Identity.LoaderID, Generation: e.Identity.Generation,
-				Name: definition.name, LoadKind: e.LoadKind,
-				DefiningTID:      e.Identity.DefiningTID,
-				Published:        e.DefinitionPublished,
-				ByteLength:       definition.callbackLen,
-				CallbackSHA256:   e.CallbackDigest,
-				DigestAvailable:  definition.callbackLen <= 128*1024,
-				ClassFileMinor:   definition.classFileMinor,
-				ClassFileMajor:   definition.classFileMajor,
-				SourceKind:       e.SourceKind,
-				SourceLoaderKind: e.SourceLoaderKind,
-				SourceURL:        e.SourceURL,
-			})
+			snapshot.Classes = append(snapshot.Classes, observedClass(definition))
 		}
 		c.classMu.RUnlock()
 		sort.Slice(snapshot.Classes, func(i, j int) bool {

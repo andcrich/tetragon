@@ -659,6 +659,48 @@ message ProcessJava {
   repeated string tags = 10;
 }
 
+// The observation that changed an unverified Java class definition. Consumers
+// merge updates by pid, start_ticks, exec_ktime, loader_id, and generation.
+enum JavaClassUpdateKind {
+  JAVA_CLASS_UPDATE_UNSPECIFIED = 0;
+  JAVA_CLASS_UPDATE_DEFINITION = 1;
+  JAVA_CLASS_UPDATE_PUBLICATION = 2;
+  JAVA_CLASS_UPDATE_SOURCE_CLAIM = 3;
+}
+
+// ProcessJavaClass reports a JVM class callback and later state updates for
+// inventory-enabled Java policies. A source URL is a JVM claim, never verified
+// backing evidence. This event makes no trust classification or live-class
+// assertion. Repeated identity fields allow consumers to merge the updates
+// even if process enrichment is unavailable.
+message ProcessJavaClass {
+  Process process = 1;
+  uint32 pid = 2;
+  uint64 start_ticks = 3;
+  uint64 exec_ktime = 4;
+  uint64 loader_id = 5;
+  uint64 generation = 6;
+  string class_name = 7; // JVM internal form; empty for unnamed definitions
+  uint32 class_file_major = 8;
+  uint32 class_file_minor = 9;
+  uint32 callback_byte_length = 10;
+  bytes callback_sha256 = 11; // Present only when callback_digest_available
+  bool callback_digest_available = 12;
+  uint32 load_kind = 13;
+  JavaClassUpdateKind update_kind = 14;
+  bool definition_published = 15; // ClassPrepare witness, not final-byte proof
+  uint32 defining_tid = 16;
+  uint32 source_kind = 17; // Zero means no source claim has been observed
+  uint32 source_loader_kind = 18;
+  string source_url = 19; // Unverified JVM ProtectionDomain claim
+  bool startup_capture = 20;
+  uint64 dropped_definitions = 21; // Cumulative loss in this JVM ring
+  uint64 dropped_source_claims = 22; // Cumulative loss in this JVM ring
+  uint64 dropped_export_events = 23; // Cumulative export queue loss for this JVM
+  string policy_name = 24;
+  string jvm_version = 25; // JVM runtime version reported at agent handshake
+}
+
 message ProcessLsm {
   Process process = 1;
   Process parent = 2;

@@ -22,6 +22,7 @@ import (
 	"github.com/cilium/tetragon/pkg/javaagent"
 	"github.com/cilium/tetragon/pkg/javaattach"
 	api "github.com/cilium/tetragon/pkg/k8s/apis/cilium.io/v1alpha1"
+	"github.com/cilium/tetragon/pkg/ktime"
 	"github.com/cilium/tetragon/pkg/logger"
 	"github.com/cilium/tetragon/pkg/observer"
 	"github.com/cilium/tetragon/pkg/option"
@@ -102,6 +103,12 @@ func ensureServer() *javaagent.Server {
 				PolicyName: policyName,
 				Message:    message,
 				Tags:       tags,
+			})
+		})
+		agentServer.SetClassEventSink(func(event javaagent.ClassEvent) bool {
+			when, _ := ktime.Monotonic()
+			return observer.SubmitEvent(&grpctracing.MsgJavaClassEvent{
+				ClassEvent: event, ObservedKtime: uint64(when),
 			})
 		})
 		serverView.Store(agentServer)
@@ -288,9 +295,10 @@ func (policyHandler) PolicyHandler(
 		}
 	}
 	agentPolicy := javaagent.Policy{
-		ID:   uint32(filterID),
-		Name: tracingpolicy.TpLongname(policy),
-		Meta: make(map[uint32]javaagent.HookMetadata),
+		ID:        uint32(filterID),
+		Name:      tracingpolicy.TpLongname(policy),
+		Inventory: spec.Inventory,
+		Meta:      make(map[uint32]javaagent.HookMetadata),
 	}
 	// Policy IDs used by the JVMTI agent must be unique even when policy
 	// filtering is disabled (NoFilterID is zero). Sensor manager allocates a
