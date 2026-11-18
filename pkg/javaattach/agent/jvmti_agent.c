@@ -1708,13 +1708,31 @@ static int transform_code(const unsigned char *src, uint32_t src_len,
 			append_u2(&a, count);
 			for (uint16_t x = 0; x < count; x++) {
 				uint16_t pc = be16(src + off + 2 + x * 10);
+				uint16_t live_len = be16(src + off + 4 + x * 10);
 				if (pc + prefix_len > 65535) {
 					free(a.p);
 					free(name);
 					goto fail;
 				}
-				append_u2(&a, (uint16_t)(pc + prefix_len));
-				append(&a, src + off + 4 + x * 10, 8);
+				if (pc == 0) {
+					/* Parameters are already live in the injected entry
+					 * prefix. Keep their debug scope there so JVMTI can
+					 * read a selected input from the caller frame.
+					 */
+					if ((uint32_t)live_len + prefix_len > 65535) {
+						free(a.p);
+						free(name);
+						goto fail;
+					}
+					append_u2(&a, 0);
+					append_u2(&a,
+						(uint16_t)(live_len + prefix_len));
+					append(&a, src + off + 6 + x * 10, 6);
+				} else {
+					append_u2(&a,
+						(uint16_t)(pc + prefix_len));
+					append(&a, src + off + 4 + x * 10, 8);
+				}
 			}
 			append_u2(&nested, name_idx);
 			append_u4(&nested, (uint32_t)a.n);

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Authors of Tetragon
+#
+# Bounded CVE-2026-114938 input-shape rule for an isolated JDK 21 test.
+# This prevents the selected decode(byte[], byte[]) call before the intrinsic
+# can process a malformed 64-byte block followed by '='.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: java-base64-input-shape
+spec:
+  java:
+    targets:
+      processArgsContains:
+        - java4shell-bounded-poc
+    hooks:
+      - class: java.util.Base64$Decoder
+        methods:
+          - name: decode
+            descriptor: "([B[B)I"
+            input:
+              argument: 0
+              kind: ByteArray
+              action: Deny
+              onUnknown: ApplyAction
+              anyOf:
+                - allOf:
+                    - operator: LengthAtLeast
+                      number: 65
+                    - operator: LengthModulo
+                      modulus: 4
+                      number: 1
+                    - operator: At
+                      offset: -1
+                      value: "="
+        message: selected decoder input rule
+        tags:
+          - java-input
