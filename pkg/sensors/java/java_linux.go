@@ -217,10 +217,8 @@ func (policyHandler) PolicyHandler(
 	if spec == nil {
 		return nil, nil
 	}
-	if len(spec.Patches) != 0 {
-		return nil, errors.New(
-			"Java class patches are not supported by the JVMTI method monitoring agent",
-		)
+	if err := validatePatches(spec.Patches); err != nil {
+		return nil, err
 	}
 	var trustHooks []api.LsmHookSpec
 	var missingEvidence uint32
@@ -255,10 +253,10 @@ func (policyHandler) PolicyHandler(
 			}
 		}
 	}
-	if len(spec.Hooks) == 0 && spec.Trust == nil {
-		return nil, errors.New("Java policy needs a method hook until agent-backed provenance controls are available")
+	if len(spec.Hooks) == 0 && spec.Trust == nil && len(spec.Patches) == 0 {
+		return nil, errors.New("Java policy needs a method hook, trust rule, or patch")
 	}
-	agentEnabled := len(spec.Hooks) != 0 || spec.Trust != nil
+	agentEnabled := len(spec.Hooks) != 0 || spec.Trust != nil || len(spec.Patches) != 0
 	agentPath := ""
 	if agentEnabled {
 		shared, err := samePIDNamespace("/proc", option.Config.ProcFS)
@@ -283,6 +281,15 @@ func (policyHandler) PolicyHandler(
 	// stable per-policy ID separately from the filter ID; use a local hash for
 	// the agent namespace until that ID is exposed to policy handlers.
 	agentPolicy.ID = policyID(policy)
+	for i, patch := range spec.Patches {
+		compiled, err := javaagent.PatchFromPolicy(agentPolicy.ID, uint32(i), patch.Class,
+			patch.Match, patch.JavaFeatureVersions, patch.KnownBadSHA256,
+			patch.KnownGoodSHA256, patch.ClassFile)
+		if err != nil {
+			return nil, fmt.Errorf("java.patches[%d]: %w", i, err)
+		}
+		agentPolicy.Patches = append(agentPolicy.Patches, compiled)
+	}
 	for i, hook := range spec.Hooks {
 		if (hook.Class == "") == (hook.ClassPrefix == "") {
 			return nil, fmt.Errorf("java.hooks[%d] requires exactly one of class or classPrefix", i)

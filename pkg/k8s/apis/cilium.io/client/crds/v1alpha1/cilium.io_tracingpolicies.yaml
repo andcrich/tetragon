@@ -1864,23 +1864,64 @@ spec:
                     maxItems: 64
                     type: array
                   patches:
-                    description: A list of class replacements applied to the target
-                      JVMs.
+                    description: Class replacement rules for JVMs connected to the
+                      agent. Already loaded classes require a JVMTI-compatible
+                      schema. Unloading stops future replacements; installed
+                      bytes remain.
                     items:
                       properties:
                         class:
-                          description: Class to replace, in Java dotted form, for
-                            example com.example.Handler.
+                          description: Exact JVM internal class name, for example
+                            com/example/Handler.
+                          minLength: 1
                           type: string
                         classFile:
-                          description: Complete replacement class file (base64-encoded
-                            in YAML/JSON).
+                          description: Complete replacement class file, at most
+                            60 KiB (base64-encoded in YAML/JSON).
                           format: byte
+                          type: string
+                        javaFeatureVersions:
+                          description: Java feature versions for which this rule applies.
+                          items:
+                            minimum: 1
+                            maximum: 255
+                            type: integer
+                          minItems: 1
+                          maxItems: 16
+                          type: array
+                        knownBadSHA256:
+                          description: SHA-256 digests selected by KnownBad.
+                          items:
+                            pattern: ^[0-9a-f]{64}$
+                            type: string
+                          maxItems: 32
+                          type: array
+                        knownGoodSHA256:
+                          description: Accepted SHA-256 digests; must include classFile.
+                          items:
+                            pattern: ^[0-9a-f]{64}$
+                            type: string
+                          minItems: 1
+                          maxItems: 32
+                          type: array
+                        match:
+                          description: Digest condition that triggers replacement.
+                          enum:
+                          - KnownBad
+                          - NotKnownGood
                           type: string
                       required:
                       - class
                       - classFile
+                      - javaFeatureVersions
+                      - knownGoodSHA256
+                      - match
                       type: object
+                      x-kubernetes-validations:
+                      - message: KnownBad requires knownBadSHA256
+                        rule: self.match != 'KnownBad' || (has(self.knownBadSHA256) && size(self.knownBadSHA256) > 0)
+                      - message: NotKnownGood cannot specify knownBadSHA256
+                        rule: self.match != 'NotKnownGood' || !has(self.knownBadSHA256) || size(self.knownBadSHA256) == 0
                     maxItems: 32
                     type: array
                   targets:

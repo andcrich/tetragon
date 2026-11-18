@@ -274,3 +274,34 @@ func TestStartupSkipsRealJVMWithoutMatchingPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestPatchClassVersionConflict(t *testing.T) {
+	s := NewServer("/tmp/unused-java-patch-test.sock", nil)
+	first := Policy{ID: 1, Name: "first", Patches: []Patch{{
+		Class: "com/example/Handler", Versions: []uint8{17, 21},
+	}}}
+	if err := s.SetPolicy(first); err != nil {
+		t.Fatal(err)
+	}
+	second := Policy{ID: 2, Name: "second", Patches: []Patch{{
+		Class: "com/example/Handler", Versions: []uint8{21},
+	}}}
+	if err := s.SetPolicy(second); err == nil {
+		t.Fatal("accepted overlapping class and Java feature version")
+	}
+	second.Patches[0].Versions = []uint8{25}
+	if err := s.SetPolicy(second); err != nil {
+		t.Fatalf("rejected disjoint Java feature version: %v", err)
+	}
+}
+
+func TestPolicyIDReplacementRejected(t *testing.T) {
+	s := NewServer("/tmp/unused-java-policy-id-test.sock", nil)
+	if err := s.SetPolicy(Policy{ID: 7, Name: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPolicy(Policy{ID: 7, Name: "first", Patches: []Patch{{Class: "Example"}}}); err == nil ||
+		!strings.Contains(err.Error(), "remove it before loading") {
+		t.Fatalf("in-place policy replacement was not rejected: %v", err)
+	}
+}

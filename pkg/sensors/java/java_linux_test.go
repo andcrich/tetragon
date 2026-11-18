@@ -20,7 +20,7 @@ import (
 	"github.com/cilium/tetragon/pkg/sensors"
 )
 
-func TestPolicyHandlerRejectsPatches(t *testing.T) {
+func TestPolicyHandlerValidatesPatches(t *testing.T) {
 	policy := &api.TracingPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "patch-policy"},
 		Spec: api.TracingPolicySpec{
@@ -33,7 +33,7 @@ func TestPolicyHandlerRejectsPatches(t *testing.T) {
 		},
 	}
 	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
-	require.ErrorContains(t, err, "patches are not supported")
+	require.ErrorContains(t, err, "javaFeatureVersions")
 }
 
 func TestPolicyHandlerRejectsTrustUntilBackend(t *testing.T) {

@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define TG_PROTO_VERSION 6
+#define TG_PROTO_VERSION 7
 
 /*
  * Control channel
@@ -50,7 +50,15 @@ enum {
 	TG_MSG_START_READY = 7,
 	/* tetragon -> startup agent: no policy selects this JVM */
 	TG_MSG_START_SKIP = 8,
+	/* tetragon -> agent: u32 policy, u32 patch, u8 match, u8 versions,
+	 * u8 bad, u8 good, str class, versions*u8, bad*sha256,
+	 * good*sha256, u32 classfile length, classfile bytes */
+	TG_MSG_PATCH_ADD = 9,
 };
+
+#define TG_PATCH_KNOWN_BAD 1
+#define TG_PATCH_NOT_KNOWN_GOOD 2
+#define TG_PATCH_MAX_CLASSFILE (60 * 1024)
 
 /* HELLO header flags: the agent is running before JVM initialization. */
 #define TG_HELLO_STARTUP 1

@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,7 @@ type Policy struct {
 	ID           uint32
 	Name         string
 	Hooks        []Hook
+	Patches      []Patch
 	Meta         map[uint32]HookMetadata
 	Executables  []string
 	ArgsContains []string
@@ -212,14 +214,36 @@ func (s *Server) RevokeProcess(policyID, pid uint32, startTicks uint64) {
 	}
 }
 
-// SetPolicy replaces the active policy snapshot and sends it to attached JVMs.
+// SetPolicy registers a new policy and sends it to attached JVMs. An existing
+// ID must be removed first; in-place replacement would leave applied agent
+// rules out of sync with this server snapshot.
 func (s *Server) SetPolicy(policy Policy) error {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 	s.mu.Lock()
-	if current, ok := s.policies[policy.ID]; ok && current.Name != policy.Name {
+	if current, ok := s.policies[policy.ID]; ok {
 		s.mu.Unlock()
-		return fmt.Errorf("Java policy ID collision between %q and %q", current.Name, policy.Name)
+		return fmt.Errorf("Java policy ID %d is already registered as %q; remove it before loading %q", policy.ID, current.Name, policy.Name)
+	}
+	for id, current := range s.policies {
+		if id == policy.ID {
+			continue
+		}
+		for _, candidate := range policy.Patches {
+			for _, existing := range current.Patches {
+				if candidate.Class != existing.Class {
+					continue
+				}
+				for _, a := range candidate.Versions {
+					for _, b := range existing.Versions {
+						if a == b {
+							s.mu.Unlock()
+							return fmt.Errorf("Java patch for %s on Java %d conflicts with policy %q", candidate.Class, a, current.Name)
+						}
+					}
+				}
+			}
+		}
 	}
 	if policy.Trust != nil {
 		for c := range s.sessions {
@@ -238,10 +262,34 @@ func (s *Server) SetPolicy(policy Policy) error {
 	}
 	s.mu.Unlock()
 	var errs []error
+	attempted := make([]uint32, 0, len(sessions))
 	for _, c := range sessions {
+		attempted = append(attempted, c.pid)
 		if err := c.apply(policy); err != nil {
 			errs = append(errs, fmt.Errorf("JVM %d: %w", c.pid, err))
 		}
+	}
+	if len(errs) != 0 && len(policy.Patches) != 0 {
+		for _, c := range sessions {
+			if err := c.remove(policy.ID); err != nil {
+				errs = append(errs, fmt.Errorf("JVM %d policy cleanup: %w", c.pid, err))
+				// A closed control channel makes the agent discard all active
+				// rules. Keep installed replacement bytes in that JVM.
+				_ = c.conn.Close()
+			}
+		}
+		s.mu.Lock()
+		delete(s.policies, policy.ID)
+		for pid, policies := range s.authorized {
+			delete(policies, policy.ID)
+			if len(policies) == 0 {
+				delete(s.authorized, pid)
+			}
+		}
+		s.mu.Unlock()
+		sort.Slice(attempted, func(i, j int) bool { return attempted[i] < attempted[j] })
+		return fmt.Errorf("Java patch policy %q failed across JVMs %v; agent rules were removed or their control sessions closed, but replacement bytes may already remain in those JVMs: %w",
+			policy.Name, attempted, errors.Join(errs...))
 	}
 	return errors.Join(errs...)
 }
@@ -607,7 +655,11 @@ func (c *session) commandLocked(typ uint16, payload []byte) error {
 		return err
 	}
 	buf := make([]byte, MsgMaxSize)
-	_ = c.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	deadline := 10 * time.Second
+	if typ == MsgPolicyCommit {
+		deadline = 60 * time.Second // loaded class retransformation can be slow
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(deadline))
 	defer c.conn.SetReadDeadline(time.Time{})
 	n, err := c.conn.Read(buf)
 	if err != nil {
@@ -625,23 +677,47 @@ func (c *session) commandLocked(typ uint16, payload []byte) error {
 	}
 	status := int32(binary.LittleEndian.Uint32(data[4:8]))
 	if status != 0 {
-		return fmt.Errorf("JVMTI agent rejected command: %d", status)
+		message := ""
+		if len(data) >= 14 {
+			n := int(binary.LittleEndian.Uint16(data[12:14]))
+			if n <= len(data)-14 {
+				message = string(data[14 : 14+n])
+			}
+		}
+		return fmt.Errorf("JVMTI agent rejected command: %d: %s", status, message)
 	}
 	return nil
 }
 
-func (c *session) apply(p Policy) error {
+func (c *session) apply(p Policy) (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.applied[p.ID] {
 		return nil
 	}
+	defer func() {
+		if err != nil {
+			var id [4]byte
+			binary.LittleEndian.PutUint32(id[:], p.ID)
+			_ = c.commandLocked(MsgPolicyRemove, id[:])
+			delete(c.applied, p.ID)
+		}
+	}()
 	for _, hook := range p.Hooks {
 		data, err := EncodeHook(hook)
 		if err != nil {
 			return err
 		}
 		if err := c.commandLocked(MsgHookAdd, data); err != nil {
+			return err
+		}
+	}
+	for _, patch := range p.Patches {
+		data, err := EncodePatch(patch)
+		if err != nil {
+			return err
+		}
+		if err := c.commandLocked(MsgPatchAdd, data); err != nil {
 			return err
 		}
 	}

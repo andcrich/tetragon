@@ -14,7 +14,7 @@ import (
 // in sync). All integers are little-endian, strings are encoded as u16
 // length followed by the bytes.
 
-const ProtoVersion = 6
+const ProtoVersion = 7
 
 // Control channel messages.
 const (
@@ -28,11 +28,18 @@ const (
 	MsgAck          = 6
 	MsgStartReady   = 7
 	MsgStartSkip    = 8 // no loaded policy selects this JVM; continue without monitoring
+	MsgPatchAdd     = 9
 
 	HelloStartup  = 1
 	HelloGCEvents = 2
 
 	MsgHdrSize = 8 // u16 type, u16 flags, u32 seq
+)
+
+const (
+	PatchKnownBad     = 1
+	PatchNotKnownGood = 2
+	PatchMaxClassFile = 60 * 1024
 )
 
 // Header is the fixed header on every control message.

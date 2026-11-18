@@ -184,7 +184,9 @@ type JavaSpec struct {
 	Hooks []JavaHook `json:"hooks,omitempty"`
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:MaxItems=32
-	// A list of class replacements applied to the target JVMs.
+	// Class replacement rules applied to JVMs already connected to the agent.
+	// Already loaded classes require a JVMTI-compatible schema. Unloading this
+	// policy stops future replacements; bytes already installed remain in place.
 	Patches []JavaPatch `json:"patches,omitempty"`
 }
 
@@ -328,10 +330,33 @@ type JavaInputCondition struct {
 	ValueHex string `json:"valueHex,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="self.match != 'KnownBad' || (has(self.knownBadSHA256) && size(self.knownBadSHA256) > 0)",message="KnownBad requires knownBadSHA256"
+// +kubebuilder:validation:XValidation:rule="self.match != 'NotKnownGood' || !has(self.knownBadSHA256) || size(self.knownBadSHA256) == 0",message="NotKnownGood cannot specify knownBadSHA256"
 type JavaPatch struct {
-	// Class to replace, in Java dotted form, for example com.example.Handler.
+	// Exact JVM internal class name, for example com/example/Handler.
+	// +kubebuilder:validation:MinLength=1
 	Class string `json:"class"`
-	// Complete replacement class file (base64-encoded in YAML/JSON).
+	// Match selects the digest condition that triggers replacement.
+	// +kubebuilder:validation:Enum=KnownBad;NotKnownGood
+	Match string `json:"match"`
+	// Java feature versions for which this rule applies.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=255
+	JavaFeatureVersions []int32 `json:"javaFeatureVersions"`
+	// Lowercase SHA-256 digests used by Match=KnownBad.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^[0-9a-f]{64}$`
+	KnownBadSHA256 []string `json:"knownBadSHA256,omitempty"`
+	// Lowercase SHA-256 digests of accepted class bytes. The replacement class
+	// file digest must be listed here.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^[0-9a-f]{64}$`
+	KnownGoodSHA256 []string `json:"knownGoodSHA256"`
+	// Complete replacement class file, at most 60 KiB (base64-encoded in YAML/JSON).
 	ClassFile []byte `json:"classFile"`
 }
 

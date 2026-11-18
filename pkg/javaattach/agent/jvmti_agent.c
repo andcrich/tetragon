@@ -33,6 +33,8 @@
 #define MAX_SCOPE_FRAMES 64
 /* Must match the BPF frame key bound; overflow reports a scope error. */
 #define MAX_SCOPE_KEYS 4
+#define MAX_PATCHES 32
+#define MAX_INSTALLED_PATCHES 65536
 
 enum scope_transition {
 	TG_SCOPE_ENTER = 1,
@@ -80,6 +82,29 @@ typedef struct hook {
 	struct hook *next;
 } hook;
 
+typedef struct patch_rule {
+	uint32_t policy_id, patch_id;
+	uint8_t match, versions[16], nr_versions, nr_bad, nr_good;
+	uint8_t bad[32][32], good[32][32];
+	char *class_name;
+	unsigned char *bytes;
+	uint32_t len;
+	int committed;
+	struct patch_rule *next;
+} patch_rule;
+
+/* A weak class reference preserves the exact loaded class identity without
+ * preventing its collection. Installed replacement bytes survive rule unload.
+ */
+typedef struct installed_patch {
+	jweak klass;
+	uint64_t generation; /* pending initial definition, until ClassPrepare */
+	uint32_t policy_id;
+	unsigned char *bytes;
+	uint32_t len;
+	struct installed_patch *next;
+} installed_patch;
+
 typedef struct method_match {
 	uint64_t key;
 	uint64_t loader_id, generation;
@@ -117,6 +142,10 @@ static struct tg_ring_hdr *g_ring;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static hook *g_hooks;
+static patch_rule *g_patches;
+static installed_patch *g_installed;
+static size_t g_installed_count;
+static uint8_t g_java_feature;
 static method_match *g_methods;
 static pending_class *g_pending_classes;
 static size_t g_pending_class_count;
@@ -1171,6 +1200,109 @@ static hook *parse_hook(const unsigned char *p, size_t len)
 fail:
 	free_hook(h);
 	return NULL;
+}
+
+static void free_patch(patch_rule *r)
+{
+	if (!r)
+		return;
+	free(r->class_name);
+	free(r->bytes);
+	free(r);
+}
+
+static patch_rule *parse_patch(const unsigned char *p, size_t len)
+{
+	if (len < 18)
+		return NULL;
+	patch_rule *r = calloc(1, sizeof(*r));
+	if (!r)
+		return NULL;
+	r->policy_id = rd32(p);
+	r->patch_id = rd32(p + 4);
+	r->match = p[8];
+	r->nr_versions = p[9];
+	r->nr_bad = p[10];
+	r->nr_good = p[11];
+	size_t off = 12;
+	r->class_name = get_string(p, len, &off);
+	if (!r->class_name || !r->class_name[0] ||
+	    strlen(r->class_name) != rd16(p + 12) ||
+	    strlen(r->class_name) > MAX_CLASS_NAME ||
+	    (r->match != TG_PATCH_KNOWN_BAD &&
+	     r->match != TG_PATCH_NOT_KNOWN_GOOD) ||
+	    r->nr_versions == 0 || r->nr_versions > 16 ||
+	    r->nr_bad > 32 || r->nr_good == 0 || r->nr_good > 32 ||
+	    (r->match == TG_PATCH_KNOWN_BAD && r->nr_bad == 0) ||
+	    (r->match == TG_PATCH_NOT_KNOWN_GOOD && r->nr_bad != 0) ||
+	    len - off < (size_t)r->nr_versions +
+		(size_t)(r->nr_bad + r->nr_good) * 32 + 4)
+		goto fail;
+	for (uint8_t i = 0; i < r->nr_versions; i++)
+		r->versions[i] = p[off++];
+	for (uint8_t i = 0; i < r->nr_bad; i++) {
+		memcpy(r->bad[i], p + off, 32);
+		off += 32;
+	}
+	for (uint8_t i = 0; i < r->nr_good; i++) {
+		memcpy(r->good[i], p + off, 32);
+		off += 32;
+	}
+	r->len = rd32(p + off);
+	off += 4;
+	if (r->len < 10 || r->len > TG_PATCH_MAX_CLASSFILE ||
+	    r->len != len - off || rd32(p + off) != 0xbebafeca)
+		goto fail;
+	/* Class files store the magic in big endian. */
+	if (p[off] != 0xca || p[off + 1] != 0xfe ||
+	    p[off + 2] != 0xba || p[off + 3] != 0xbe)
+		goto fail;
+	uint16_t major = ((uint16_t)p[off + 6] << 8) | p[off + 7];
+	if (major < 45)
+		goto fail;
+	for (uint8_t i = 0; i < r->nr_versions; i++)
+		if (!r->versions[i] ||
+		    major > (uint16_t)(44 + r->versions[i]))
+			goto fail;
+	r->bytes = malloc(r->len);
+	if (!r->bytes)
+		goto fail;
+	memcpy(r->bytes, p + off, r->len);
+	uint8_t digest[32];
+	tg_sha256(r->bytes, r->len, digest);
+	int good = 0;
+	for (uint8_t i = 0; i < r->nr_good; i++)
+		good |= memcmp(digest, r->good[i], 32) == 0;
+	if (!good)
+		goto fail;
+	return r;
+fail:
+	free_patch(r);
+	return NULL;
+}
+
+static int patch_matches(patch_rule *r, const char *name,
+			 const unsigned char *bytes, size_t len)
+{
+	if (!r->committed || !name || !eq(r->class_name, name))
+		return 0;
+	int version = 0;
+	for (uint8_t i = 0; i < r->nr_versions; i++)
+		version |= r->versions[i] == g_java_feature;
+	if (!version)
+		return 0;
+	uint8_t digest[32];
+	tg_sha256(bytes, len, digest);
+	if (r->match == TG_PATCH_KNOWN_BAD) {
+		for (uint8_t i = 0; i < r->nr_bad; i++)
+			if (memcmp(digest, r->bad[i], 32) == 0)
+				return 1;
+		return 0;
+	}
+	for (uint8_t i = 0; i < r->nr_good; i++)
+		if (memcmp(digest, r->good[i], 32) == 0)
+			return 0;
+	return 1;
 }
 
 typedef struct {
@@ -2461,6 +2593,95 @@ static int excluded_class(const char *name)
 	return 1;
 }
 
+/* Called under g_lock. Weak references distinguish same named classes from
+ * different loaders and preserve the installed bytes across policy unload.
+ */
+static installed_patch *find_installed(JNIEnv *jni, jclass klass)
+{
+	for (installed_patch *p = g_installed; p; p = p->next)
+		if (p->klass && (*jni)->IsSameObject(jni, p->klass, klass))
+			return p;
+	return NULL;
+}
+
+static void sweep_installed(JNIEnv *jni)
+{
+	installed_patch **p = &g_installed;
+	while (*p) {
+		installed_patch *it = *p;
+		if (it->klass &&
+		    (*jni)->IsSameObject(jni, it->klass, NULL)) {
+			*p = it->next;
+			(*jni)->DeleteWeakGlobalRef(jni, it->klass);
+			free(it->bytes);
+			free(it);
+			g_installed_count--;
+		} else
+			p = &(*p)->next;
+	}
+}
+
+static int remember_installed(uint64_t generation, uint32_t policy_id,
+			      const unsigned char *bytes, uint32_t len,
+			      JNIEnv *jni, jclass klass)
+{
+	installed_patch *p = klass ? find_installed(jni, klass) : NULL;
+	unsigned char *copy = malloc(len);
+	if (!copy)
+		return -1;
+	memcpy(copy, bytes, len);
+	if (!p) {
+		if (g_installed_count >= MAX_INSTALLED_PATCHES)
+			sweep_installed(jni);
+		if (g_installed_count >= MAX_INSTALLED_PATCHES) {
+			free(copy);
+			return -1;
+		}
+		p = calloc(1, sizeof(*p));
+		if (!p) {
+			free(copy);
+			return -1;
+		}
+		p->generation = generation;
+		if (klass) {
+			p->klass = (*jni)->NewWeakGlobalRef(jni, klass);
+			if (!p->klass) {
+				free(p);
+				free(copy);
+				return -1;
+			}
+		}
+		p->next = g_installed;
+		g_installed = p;
+		g_installed_count++;
+	}
+	free(p->bytes);
+	p->bytes = copy;
+	p->len = len;
+	p->policy_id = policy_id;
+	return 0;
+}
+
+static void forget_installed(JNIEnv *jni, jclass klass, uint32_t policy_id)
+{
+	pthread_mutex_lock(&g_lock);
+	installed_patch **p = &g_installed;
+	while (*p) {
+		installed_patch *it = *p;
+		if (it->policy_id == policy_id && it->klass &&
+		    (*jni)->IsSameObject(jni, it->klass, klass)) {
+			*p = it->next;
+			(*jni)->DeleteWeakGlobalRef(jni, it->klass);
+			free(it->bytes);
+			free(it);
+			g_installed_count--;
+			break;
+		}
+		p = &(*p)->next;
+	}
+	pthread_mutex_unlock(&g_lock);
+}
+
 static void JNICALL class_prepare(jvmtiEnv *jvmti, JNIEnv *jni,
 				   jthread thread, jclass klass)
 {
@@ -2497,6 +2718,15 @@ static void JNICALL class_prepare(jvmtiEnv *jvmti, JNIEnv *jni,
 	uint64_t generation = take_unique_pending_class(loader_id, signature + 1,
 						     &defining_tid);
 	if (generation && generation <= INT64_MAX && defining_tid) {
+		/* Patch retention is keyed by class identity and does not depend
+		 * on the separate provenance tag publication below. */
+		pthread_mutex_lock(&g_lock);
+		for (installed_patch *p = g_installed; p; p = p->next)
+			if (p->generation == generation && !p->klass) {
+				p->klass = (*jni)->NewWeakGlobalRef(jni, klass);
+				break;
+			}
+		pthread_mutex_unlock(&g_lock);
 		jlong previous = 0;
 		if ((*jvmti)->GetTag(jvmti, klass, &previous) !=
 			JVMTI_ERROR_NONE || previous != 0 ||
@@ -2566,32 +2796,57 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 	tg_java_class_bytes_transition(TG_CLASS_BYTES_CALLBACK, loader_id,
 				       generation, kind_and_ns_tid, bytes,
 				       (uint32_t)len);
+	installed_patch *installed = redefining
+		? find_installed(jni, redefining) : NULL;
+	const unsigned char *base = installed && installed->bytes
+		? installed->bytes : bytes;
+	uint32_t base_len = installed && installed->bytes
+		? installed->len : (uint32_t)len;
+	uint32_t patch_policy = 0;
+	for (patch_rule *r = g_patches; r; r = r->next)
+		if (patch_matches(r, name, base, base_len)) {
+			base = r->bytes;
+			base_len = r->len;
+			patch_policy = r->policy_id;
+			break;
+		}
 	/* Hidden definitions and classes excluded from method instrumentation
 	 * still need unproven byte transitions for source correlation. Excluding
 	 * Java library methods does not imply those classes are higher trust.
 	 */
-	if (!name || excluded_class(name)) {
-		tg_java_class_bytes_transition(TG_CLASS_BYTES_SUBMITTED,
-					       loader_id, generation,
-					       kind_and_ns_tid,
-					       bytes, (uint32_t)len);
-		goto unlock;
-	}
 	unsigned char *transformed = NULL;
 	size_t transformed_len = 0;
-	const unsigned char *submitted = bytes;
-	uint32_t submitted_len = (uint32_t)len;
-	int rc = transform_class(name, loader_id, generation, load_kind, bytes,
-				 (size_t)len, &transformed, &transformed_len);
+	const unsigned char *submitted = base;
+	uint32_t submitted_len = base_len;
+	int rc = 0;
+	if (name && !excluded_class(name))
+		rc = transform_class(name, loader_id, generation, load_kind, base,
+				     base_len, &transformed, &transformed_len);
 	int applied = 0;
-	if (rc == 1 && transformed_len <= INT32_MAX &&
-	    (*jvmti)->Allocate(jvmti, (jlong)transformed_len, new_bytes) ==
-		JVMTI_ERROR_NONE) {
-		memcpy(*new_bytes, transformed, transformed_len);
-		*new_len = (jint)transformed_len;
-		submitted = *new_bytes;
+	if (rc == 1 && transformed_len <= INT32_MAX) {
+		submitted = transformed;
 		submitted_len = (uint32_t)transformed_len;
+	}
+	if ((submitted != bytes || submitted_len != (uint32_t)len) &&
+	    (*jvmti)->Allocate(jvmti, (jlong)submitted_len, new_bytes) ==
+		JVMTI_ERROR_NONE) {
+		memcpy(*new_bytes, submitted, submitted_len);
+		*new_len = (jint)submitted_len;
 		applied = 1;
+	}
+	if (!applied) {
+		submitted = bytes;
+		submitted_len = (uint32_t)len;
+	}
+	if (applied && patch_policy &&
+	    remember_installed(generation, patch_policy, base, base_len,
+			       jni, redefining) != 0) {
+		(*jvmti)->Deallocate(jvmti, *new_bytes);
+		*new_bytes = NULL;
+		*new_len = 0;
+		submitted = bytes;
+		submitted_len = (uint32_t)len;
+		applied = 0;
 	}
 	if (g_trace_transforms)
 		fprintf(stderr,
@@ -2611,19 +2866,24 @@ unlock:
 	pthread_mutex_unlock(&g_lock);
 }
 
-static void retransform_policy_classes(uint32_t policy_id,
-				       int include_committed)
+static int retransform_policy_classes(uint32_t policy_id,
+				      int include_committed)
 {
 	jint count = 0;
 	jclass *classes = NULL;
 	if ((*g_jvmti)->GetLoadedClasses(g_jvmti, &count, &classes) !=
 	    JVMTI_ERROR_NONE)
-		return;
+		return JVMTI_ERROR_INTERNAL;
+	JNIEnv *jni = NULL;
+	if ((*g_vm)->GetEnv(g_vm, (void **)&jni, JNI_VERSION_1_6) != JNI_OK)
+		return JVMTI_ERROR_INTERNAL;
+	int first_error = 0;
 	for (jint i = 0; i < count; i++) {
 		char *sig = NULL, *generic = NULL;
 		(*g_jvmti)->GetClassSignature(g_jvmti, classes[i], &sig,
 					      &generic);
 		int selected = 0;
+		int patch_selected = 0;
 		if (sig && sig[0] == 'L') {
 			size_t n = strlen(sig);
 			char *name = calloc(1, n - 1);
@@ -2638,6 +2898,20 @@ static void retransform_policy_classes(uint32_t policy_id,
 						selected = 1;
 						break;
 					}
+				if (!include_committed)
+					for (patch_rule *r = g_patches; r; r = r->next)
+						if (r->committed &&
+						    r->policy_id == policy_id &&
+						    eq(r->class_name, name)) {
+							for (uint8_t v = 0;
+							     v < r->nr_versions; v++)
+								if (r->versions[v] ==
+								    g_java_feature)
+									patch_selected = 1;
+							if (patch_selected)
+								break;
+						}
+				selected |= patch_selected;
 				pthread_mutex_unlock(&g_lock);
 				free(name);
 			}
@@ -2651,16 +2925,61 @@ static void retransform_policy_classes(uint32_t policy_id,
 		if (generic)
 			(*g_jvmti)->Deallocate(g_jvmti,
 					       (unsigned char *)generic);
-		if (!selected || e != JVMTI_ERROR_NONE || !modifiable)
+		if (!selected)
 			continue;
+		if (e != JVMTI_ERROR_NONE || !modifiable) {
+			if (patch_selected && !first_error)
+				first_error = e != JVMTI_ERROR_NONE ? e :
+					JVMTI_ERROR_UNMODIFIABLE_CLASS;
+			continue;
+		}
+		pthread_mutex_lock(&g_lock);
+		installed_patch *previous = find_installed(jni, classes[i]);
+		int had_installed = previous && previous->bytes;
+		unsigned char *old_bytes = NULL;
+		uint32_t old_len = 0, old_policy = 0;
+		if (patch_selected && had_installed) {
+			old_len = previous->len;
+			old_policy = previous->policy_id;
+			old_bytes = malloc(old_len);
+			if (old_bytes)
+				memcpy(old_bytes, previous->bytes, old_len);
+		}
+		pthread_mutex_unlock(&g_lock);
+		if (patch_selected && had_installed && !old_bytes) {
+			if (!first_error)
+				first_error = JVMTI_ERROR_OUT_OF_MEMORY;
+			continue;
+		}
 		e = (*g_jvmti)->RetransformClasses(g_jvmti, 1, &classes[i]);
-		if (e != JVMTI_ERROR_NONE)
+		if (e != JVMTI_ERROR_NONE) {
+			if (patch_selected && !first_error)
+				first_error = e;
+			if (!had_installed)
+				forget_installed(jni, classes[i], policy_id);
+			else if (old_bytes) {
+				pthread_mutex_lock(&g_lock);
+				installed_patch *current =
+					find_installed(jni, classes[i]);
+				if (current) {
+					free(current->bytes);
+					current->bytes = old_bytes;
+					current->len = old_len;
+					current->policy_id = old_policy;
+					old_bytes = NULL;
+				}
+				pthread_mutex_unlock(&g_lock);
+			}
 			fprintf(stderr,
 				"tetragon-jvmti: class retransformation failed "
-				"(%d)\n",
+				"(%d); already-loaded class replacement requires "
+				"JVMTI-compatible schema\n",
 				e);
+		}
+		free(old_bytes);
 	}
 	(*g_jvmti)->Deallocate(g_jvmti, (unsigned char *)classes);
+	return first_error;
 }
 
 static void cleanup_control_session(void)
@@ -2697,6 +3016,11 @@ static void cleanup_control_session(void)
 		hook *h = g_hooks;
 		g_hooks = h->next;
 		free_hook(h);
+	}
+	while (g_patches) {
+		patch_rule *r = g_patches;
+		g_patches = r->next;
+		free_patch(r);
 	}
 	while (g_methods) {
 		method_match *m = g_methods;
@@ -2789,23 +3113,56 @@ static int handle_command(unsigned char *buf, size_t len)
 			pthread_mutex_unlock(&g_lock);
 			free_hook(h);
 		}
+	} else if (type == TG_MSG_PATCH_ADD) {
+		patch_rule *r = parse_patch(p, n);
+		if (!r)
+			status = -1;
+		else {
+			pthread_mutex_lock(&g_lock);
+			int count = 0, duplicate = 0;
+			for (patch_rule *it = g_patches; it; it = it->next) {
+				if (it->policy_id == r->policy_id)
+					count++;
+				if (it->policy_id == r->policy_id &&
+				    it->patch_id == r->patch_id)
+					duplicate = 1;
+			}
+			if (duplicate || count >= MAX_PATCHES)
+				status = -1;
+			else {
+				r->next = g_patches;
+				g_patches = r;
+				r = NULL;
+			}
+			pthread_mutex_unlock(&g_lock);
+			free_patch(r);
+		}
 	} else if (type == TG_MSG_POLICY_COMMIT && n == 4) {
 		uint32_t id = rd32(p);
 		pthread_mutex_lock(&g_lock);
 		for (hook *h = g_hooks; h; h = h->next)
 			if (h->policy_id == id)
 				h->committed = 1;
+		for (patch_rule *r = g_patches; r; r = r->next)
+			if (r->policy_id == id)
+				r->committed = 1;
 		pthread_mutex_unlock(&g_lock);
 		if (!g_startup_initializing)
-			retransform_policy_classes(id, 0);
+			status = retransform_policy_classes(id, 0);
 	} else if (type == TG_MSG_POLICY_REMOVE && n == 4) {
 		uint32_t id = rd32(p);
+		int had_hooks = 0;
 		pthread_mutex_lock(&g_lock);
 		for (hook *h = g_hooks; h; h = h->next)
-			if (h->policy_id == id)
+			if (h->policy_id == id) {
 				h->committed = 0;
+				had_hooks = 1;
+			}
+		for (patch_rule *r = g_patches; r; r = r->next)
+			if (r->policy_id == id)
+				r->committed = 0;
 		pthread_mutex_unlock(&g_lock);
-		if (!g_startup_initializing)
+		if (!g_startup_initializing && had_hooks)
 			retransform_policy_classes(id, 1);
 		pthread_mutex_lock(&g_lock);
 		hook **h = &g_hooks;
@@ -2816,6 +3173,15 @@ static int handle_command(unsigned char *buf, size_t len)
 				free_hook(old);
 			} else
 				h = &(*h)->next;
+		}
+		patch_rule **r = &g_patches;
+		while (*r) {
+			if ((*r)->policy_id == id) {
+				patch_rule *old = *r;
+				*r = old->next;
+				free_patch(old);
+			} else
+				r = &(*r)->next;
 		}
 		method_match *removed = NULL;
 		method_match **m = &g_methods;
@@ -2845,7 +3211,9 @@ static int handle_command(unsigned char *buf, size_t len)
 	} else
 		status = -1;
 	return ack(seq, status, 0,
-		   status ? "invalid or unsupported command" : "");
+		   status > 0
+			? "already-loaded class retransformation failed; class must be modifiable and replacement must preserve its schema"
+			: status ? "invalid or unsupported command" : "");
 }
 
 static void *control_thread(void *unused)
@@ -2964,12 +3332,61 @@ static int start_control_thread(void)
 	return 0;
 }
 
+/* JVMTI GetSystemProperty exposes only a limited VM property set during
+ * Agent_OnLoad. Read the Java specification property through JNI once the
+ * VM is initialized, before application classes start loading.
+ */
+static int java_feature_from_jni(JNIEnv *jni)
+{
+	jclass system = (*jni)->FindClass(jni, "java/lang/System");
+	if (!system)
+		goto fail;
+	jmethodID get_property = (*jni)->GetStaticMethodID(
+		jni, system, "getProperty",
+		"(Ljava/lang/String;)Ljava/lang/String;");
+	if (!get_property)
+		goto fail;
+	jstring key = (*jni)->NewStringUTF(jni, "java.specification.version");
+	if (!key)
+		goto fail;
+	jstring value = (jstring)(*jni)->CallStaticObjectMethod(
+		jni, system, get_property, key);
+	(*jni)->DeleteLocalRef(jni, key);
+	if ((*jni)->ExceptionCheck(jni) || !value)
+		goto fail;
+	const char *text = (*jni)->GetStringUTFChars(jni, value, NULL);
+	if (!text) {
+		(*jni)->DeleteLocalRef(jni, value);
+		goto fail;
+	}
+	const char *number = strncmp(text, "1.", 2) == 0
+		? text + 2 : text;
+	char *end = NULL;
+	long feature = strtol(number, &end, 10);
+	int valid = number != end && *end == 0 &&
+		feature >= 1 && feature <= 255;
+	(*jni)->ReleaseStringUTFChars(jni, value, text);
+	(*jni)->DeleteLocalRef(jni, value);
+	(*jni)->DeleteLocalRef(jni, system);
+	if (!valid)
+		return -1;
+	g_java_feature = (uint8_t)feature;
+	return 0;
+fail:
+	if ((*jni)->ExceptionCheck(jni))
+		(*jni)->ExceptionClear(jni);
+	if (system)
+		(*jni)->DeleteLocalRef(jni, system);
+	return -1;
+}
+
 static void JNICALL startup_vm_init(jvmtiEnv *jvmti, JNIEnv *jni,
 				    jthread thread)
 {
 	(void)jvmti;
 	(void)thread;
-	if (define_hook_class(jni) != 0 || start_source_worker() != 0 ||
+	if (java_feature_from_jni(jni) != 0 ||
+	    define_hook_class(jni) != 0 || start_source_worker() != 0 ||
 	    start_control_thread() != 0)
 		(*jni)->FatalError(jni, "tetragon-jvmti: startup initialization failed");
 }
@@ -3089,6 +3506,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	JNIEnv *jni = NULL;
 	if (!startup &&
 	    ((*vm)->GetEnv(vm, (void **)&jni, JNI_VERSION_1_6) != JNI_OK ||
+	     java_feature_from_jni(jni) != 0 ||
 	     define_hook_class(jni) != 0 || start_source_worker() != 0)) {
 		fprintf(stderr, "tetragon-jvmti: failed to define TetragonHook "
 				"bootstrap class\n");
