@@ -168,8 +168,13 @@ type TracingPolicySpec struct {
 	States []State `json:"state,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches) && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables) && size(self.targets.executables) > 0)",message="java needs trust configuration, a hook, patch, or executable target"
+// +kubebuilder:validation:XValidation:rule="(has(self.inventory) && self.inventory) || has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches) && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables) && size(self.targets.executables) > 0)",message="java needs inventory, trust configuration, a hook, patch, or executable target"
 type JavaSpec struct {
+	// Inventory observes class definitions in selected JVMs without adding
+	// method hooks or enforcement. Observed definitions are not necessarily
+	// still loaded, and source claims alone do not establish trust.
+	// +kubebuilder:validation:Optional
+	Inventory bool `json:"inventory,omitempty"`
 	// Trust describes lower-trust operation restrictions backed by the
 	// startup JVMTI source and managed method-scope profile.
 	// +kubebuilder:validation:Optional

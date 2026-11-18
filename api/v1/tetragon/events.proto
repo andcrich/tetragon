@@ -31,6 +31,7 @@ enum EventType {
   PROCESS_LSM = 28;
   PROCESS_USDT = 29;
   PROCESS_JAVA = 30;
+  PROCESS_JAVA_CLASS = 31;
 
   TEST = 40000;
   RATE_LIMIT_INFO = 40001;
@@ -201,6 +202,7 @@ message GetEventsResponse {
     ProcessLsm process_lsm = 28;
     ProcessUsdt process_usdt = 29;
     ProcessJava process_java = 30;
+    ProcessJavaClass process_java_class = 31;
 
     Test test = 40000;
     RateLimitInfo rate_limit_info = 40001;

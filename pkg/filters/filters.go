@@ -208,6 +208,8 @@ func GetPolicyName(event *event.Event) string {
 		return ev.ProcessLsm.GetPolicyName()
 	case *tetragon.GetEventsResponse_ProcessUsdt:
 		return ev.ProcessUsdt.GetPolicyName()
+	case *tetragon.GetEventsResponse_ProcessJavaClass:
+		return ev.ProcessJavaClass.GetPolicyName()
 	default:
 		return ""
 	}

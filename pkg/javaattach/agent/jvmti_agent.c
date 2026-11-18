@@ -435,7 +435,7 @@ static void emit_class_def(uint64_t loader_id, uint64_t generation,
 		atomic_fetch_add(&g_ring->dropped_defs, 1);
 		return;
 	}
-	unsigned char p[56 + MAX_CLASS_NAME] = {0};
+	unsigned char p[60 + MAX_CLASS_NAME] = {0};
 	wr64(p, loader_id);
 	wr64(p + 8, generation);
 	wr32(p + 16, byte_len);
@@ -446,9 +446,14 @@ static void emit_class_def(uint64_t loader_id, uint64_t generation,
 	 */
 	if (bytes && byte_len <= 128 * 1024)
 		tg_sha256(bytes, byte_len, p + 24);
+	if (bytes && byte_len >= 8 && bytes[0] == 0xca &&
+	    bytes[1] == 0xfe && bytes[2] == 0xba && bytes[3] == 0xbe) {
+		wr16(p + 56, ((uint16_t)bytes[4] << 8) | bytes[5]);
+		wr16(p + 58, ((uint16_t)bytes[6] << 8) | bytes[7]);
+	}
 	if (cl)
-		memcpy(p + 56, name, cl);
-	(void)ring_write(TG_REC_CLASS_DEF, p, (uint32_t)(56 + cl));
+		memcpy(p + 60, name, cl);
+	(void)ring_write(TG_REC_CLASS_DEF, p, (uint32_t)(60 + cl));
 }
 
 /* Caller holds g_lock, including when called by the source worker. A full

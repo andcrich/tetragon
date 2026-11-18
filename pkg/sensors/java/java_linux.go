@@ -15,12 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	grpctracing "github.com/cilium/tetragon/pkg/grpc/tracing"
 	"github.com/cilium/tetragon/pkg/javaagent"
 	"github.com/cilium/tetragon/pkg/javaattach"
 	api "github.com/cilium/tetragon/pkg/k8s/apis/cilium.io/v1alpha1"
+	"github.com/cilium/tetragon/pkg/ktime"
 	"github.com/cilium/tetragon/pkg/logger"
 	"github.com/cilium/tetragon/pkg/observer"
 	"github.com/cilium/tetragon/pkg/option"
@@ -71,6 +73,7 @@ type javaSensor struct {
 var (
 	serverOnce  sync.Once
 	agentServer *javaagent.Server
+	serverView  atomic.Pointer[javaagent.Server]
 	publishMu   sync.Mutex
 	attachedMu  sync.Mutex
 	attachedVMs = make(map[processIdentity]int)
@@ -102,6 +105,13 @@ func ensureServer() *javaagent.Server {
 				Tags:       tags,
 			})
 		})
+		agentServer.SetClassEventSink(func(event javaagent.ClassEvent) bool {
+			when, _ := ktime.Monotonic()
+			return observer.SubmitEvent(&grpctracing.MsgJavaClassEvent{
+				ClassEvent: event, ObservedKtime: uint64(when),
+			})
+		})
+		serverView.Store(agentServer)
 		go func() {
 			if err := agentServer.Listen(context.Background()); err != nil {
 				logger.GetLogger().Error("Java agent control socket stopped", "error", err)
@@ -109,6 +119,17 @@ func ensureServer() *javaagent.Server {
 		}()
 	})
 	return agentServer
+}
+
+// ClassInventory returns the definitions observed by currently attached
+// JVMs. It is an internal snapshot source for application-model aggregation,
+// not a live-class or verified-provenance API.
+func ClassInventory() []javaagent.ClassInventorySnapshot {
+	server := serverView.Load()
+	if server == nil {
+		return nil
+	}
+	return server.ClassInventory()
 }
 
 func optionSocketPath() string {
@@ -253,10 +274,10 @@ func (policyHandler) PolicyHandler(
 			}
 		}
 	}
-	if len(spec.Hooks) == 0 && spec.Trust == nil && len(spec.Patches) == 0 {
-		return nil, errors.New("Java policy needs a method hook, trust rule, or patch")
+	if len(spec.Hooks) == 0 && spec.Trust == nil && !spec.Inventory && len(spec.Patches) == 0 {
+		return nil, errors.New("Java policy needs inventory, a method hook, trust restrictions, or a patch")
 	}
-	agentEnabled := len(spec.Hooks) != 0 || spec.Trust != nil || len(spec.Patches) != 0
+	agentEnabled := spec.Inventory || len(spec.Hooks) != 0 || spec.Trust != nil || len(spec.Patches) != 0
 	agentPath := ""
 	if agentEnabled {
 		shared, err := samePIDNamespace("/proc", option.Config.ProcFS)
@@ -272,9 +293,10 @@ func (policyHandler) PolicyHandler(
 		}
 	}
 	agentPolicy := javaagent.Policy{
-		ID:   uint32(filterID),
-		Name: tracingpolicy.TpLongname(policy),
-		Meta: make(map[uint32]javaagent.HookMetadata),
+		ID:        uint32(filterID),
+		Name:      tracingpolicy.TpLongname(policy),
+		Inventory: spec.Inventory,
+		Meta:      make(map[uint32]javaagent.HookMetadata),
 	}
 	// Policy IDs used by the JVMTI agent must be unique even when policy
 	// filtering is disabled (NoFilterID is zero). Sensor manager allocates a
@@ -367,7 +389,7 @@ func (policyHandler) PolicyHandler(
 	// activate the legacy _start detour or resolve the JDK with ldd.
 	var progs []*program.Program
 	var maps []*program.Map
-	if agentEnabled {
+	if len(spec.Hooks) != 0 || spec.Trust != nil {
 		var err error
 		progs, maps, err = javaMarkerPrograms(policy)
 		if err != nil {

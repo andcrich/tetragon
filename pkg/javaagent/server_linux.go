@@ -42,6 +42,7 @@ type EventSink func(
 type Policy struct {
 	ID           uint32
 	Name         string
+	Inventory    bool
 	Hooks        []Hook
 	Patches      []Patch
 	Meta         map[uint32]HookMetadata
@@ -58,6 +59,7 @@ type HookMetadata struct {
 type Server struct {
 	path       string
 	sink       EventSink
+	classSink  ClassEventSink
 	updateMu   sync.Mutex
 	mu         sync.Mutex
 	policies   map[uint32]Policy
@@ -76,22 +78,25 @@ type processKey struct {
 }
 
 type session struct {
-	server       *Server
-	conn         *net.UnixConn
-	pid          uint32
-	startTicks   uint64
-	execKtime    uint64
-	startup      bool
-	gcEvents     bool
-	ring         *Ring
-	mu           sync.Mutex
-	seq          uint32
-	methods      map[uint64]methodDefinition
-	classes      map[uint64]classDefinition // definition generation -> unproven evidence
-	trustPending map[uint64]time.Time       // bounded retry after native define returns
-	applied      map[uint32]bool
-	trust        map[uint32]*trustBinding
-	trustPoison  bool
+	server             *Server
+	conn               *net.UnixConn
+	pid                uint32
+	startTicks         uint64
+	execKtime          uint64
+	jvmVersion         string
+	startup            bool
+	gcEvents           bool
+	classExportDropped atomic.Uint64 // observer queue loss for this JVM session
+	ring               *Ring
+	mu                 sync.Mutex
+	classMu            sync.RWMutex // protects classes from inventory readers
+	seq                uint32
+	methods            map[uint64]methodDefinition
+	classes            map[uint64]classDefinition // definition generation -> unproven evidence
+	trustPending       map[uint64]time.Time       // bounded retry after native define returns
+	applied            map[uint32]bool
+	trust              map[uint32]*trustBinding
+	trustPoison        bool
 }
 
 const maxClassDefinitions = 65536
@@ -105,9 +110,11 @@ type methodDefinition struct {
 }
 
 type classDefinition struct {
-	name        string
-	callbackLen uint32
-	evidence    ClassEvidence
+	name           string
+	callbackLen    uint32
+	classFileMinor uint16
+	classFileMajor uint16
+	evidence       ClassEvidence
 }
 
 func NewServer(path string, sink EventSink) *Server {
@@ -377,6 +384,11 @@ func (s *Server) handle(conn *net.UnixConn) {
 	if version != ProtoVersion {
 		return
 	}
+	versionOffset := 4
+	jvmVersion, err := readString(payload, &versionOffset)
+	if err != nil || versionOffset != len(payload) || len(jvmVersion) > 255 {
+		return
+	}
 	if h.Flags & ^uint16(HelloStartup|HelloGCEvents) != 0 {
 		return
 	}
@@ -439,6 +451,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 		pid:          uint32(pid),
 		startTicks:   startTicks,
 		execKtime:    processExecKtime(uint32(pid)),
+		jvmVersion:   jvmVersion,
 		startup:      startup,
 		gcEvents:     h.Flags&HelloGCEvents != 0,
 		ring:         ring,
@@ -816,7 +829,7 @@ func (c *session) drain(ctx context.Context) error {
 // source. A kernel source join and JVM publication witness are still required
 // before ClassifyClass can return higher trust.
 func (c *session) classDef(data []byte) error {
-	if len(data) < 56 {
+	if len(data) < 60 {
 		return fmt.Errorf("truncated Java class definition")
 	}
 	loaderID := binary.LittleEndian.Uint64(data[:8])
@@ -824,7 +837,7 @@ func (c *session) classDef(data []byte) error {
 	byteLen := binary.LittleEndian.Uint32(data[16:20])
 	classLen := int(binary.LittleEndian.Uint16(data[20:22]))
 	loadKind := binary.LittleEndian.Uint16(data[22:24])
-	used := 56 + classLen
+	used := 60 + classLen
 	padding := (RecAlign - used%RecAlign) % RecAlign
 	if generation == 0 || byteLen == 0 || classLen > 4096 ||
 		(loadKind != ClassLoadInitial && loadKind != ClassLoadExisting) ||
@@ -836,10 +849,13 @@ func (c *session) classDef(data []byte) error {
 			return fmt.Errorf("nonzero Java class definition padding")
 		}
 	}
+	c.classMu.Lock()
 	if _, exists := c.classes[generation]; exists {
+		c.classMu.Unlock()
 		return fmt.Errorf("reused Java class definition generation %d", generation)
 	}
 	if len(c.classes) >= maxClassDefinitions {
+		c.classMu.Unlock()
 		return fmt.Errorf("Java class definition capacity exceeded")
 	}
 	if loadKind == ClassLoadExisting {
@@ -849,8 +865,10 @@ func (c *session) classDef(data []byte) error {
 		c.poisonTrust()
 	}
 	c.classes[generation] = classDefinition{
-		name:        string(data[56:used]),
-		callbackLen: byteLen,
+		name:           string(data[60:used]),
+		callbackLen:    byteLen,
+		classFileMinor: binary.LittleEndian.Uint16(data[56:58]),
+		classFileMajor: binary.LittleEndian.Uint16(data[58:60]),
 		evidence: ClassEvidence{
 			Identity: DefinitionIdentity{
 				PID: c.pid, StartTicks: c.startTicks, ExecKtime: c.execKtime,
@@ -863,6 +881,8 @@ func (c *session) classDef(data []byte) error {
 	definition := c.classes[generation]
 	copy(definition.evidence.CallbackDigest[:], data[24:56])
 	c.classes[generation] = definition
+	c.classMu.Unlock()
+	c.emitClassUpdate(ClassUpdateDefinition, definition)
 	return nil
 }
 
@@ -879,15 +899,19 @@ func (c *session) classPublished(data []byte) error {
 	if definingTID == 0 || binary.LittleEndian.Uint32(data[20:24]) != 0 {
 		return errors.New("invalid Java class publication thread or padding")
 	}
+	c.classMu.Lock()
 	definition, ok := c.classes[generation]
 	if !ok || definition.evidence.Identity.LoaderID != loaderID ||
 		definition.evidence.LoadKind != ClassLoadInitial ||
 		definition.evidence.DefinitionPublished {
+		c.classMu.Unlock()
 		return fmt.Errorf("unmatched or duplicate Java class publication %d", generation)
 	}
 	definition.evidence.DefinitionPublished = true
 	definition.evidence.Identity.DefiningTID = definingTID
 	c.classes[generation] = definition
+	c.classMu.Unlock()
+	c.emitClassUpdate(ClassUpdatePublication, definition)
 	if err := c.publishTrust(definition); err != nil {
 		return err
 	}
@@ -926,15 +950,19 @@ func (c *session) classSource(data []byte) error {
 			return errors.New("nonzero Java class source padding")
 		}
 	}
+	c.classMu.Lock()
 	definition, ok := c.classes[generation]
 	if !ok || definition.evidence.Identity.LoaderID != loaderID ||
 		definition.evidence.SourceKind != 0 {
+		c.classMu.Unlock()
 		return fmt.Errorf("unmatched or duplicate Java class source %d", generation)
 	}
 	definition.evidence.SourceKind = kind
 	definition.evidence.SourceLoaderKind = loaderKind
 	definition.evidence.SourceURL = string(data[24:used])
 	c.classes[generation] = definition
+	c.classMu.Unlock()
+	c.emitClassUpdate(ClassUpdateSourceClaim, definition)
 	return c.publishTrust(definition)
 }
 
@@ -1020,7 +1048,9 @@ func (c *session) methodDef(data []byte) error {
 	if prior, ok := c.methods[key]; ok && prior != definition {
 		return fmt.Errorf("Java method key %d changed identity", key)
 	}
+	c.classMu.RLock()
 	class, ok := c.classes[generation]
+	c.classMu.RUnlock()
 	if !ok || class.evidence.Identity.LoaderID != loaderID ||
 		class.evidence.LoadKind != loadKind || class.name != definition.className {
 		return fmt.Errorf("Java method definition has no matching class callback")

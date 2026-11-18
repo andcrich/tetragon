@@ -735,6 +735,61 @@ Environment variable
 | time | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  | Date and time of the event. |
 | ancestors | [Process](#tetragon-Process) | repeated | Ancestors of the process beyond the immediate parent. |
 
+<a name="tetragon-ProcessJava"></a>
+
+### ProcessJava
+ProcessJava reports entry into an instrumented Java method.
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| process | [Process](#tetragon-Process) |  |  |
+| parent | [Process](#tetragon-Process) |  |  |
+| ancestors | [Process](#tetragon-Process) | repeated |  |
+| method_id | [uint64](#uint64) |  |  |
+| class_name | [string](#string) |  |  |
+| method_name | [string](#string) |  |  |
+| descriptor | [string](#string) |  |  |
+| policy_name | [string](#string) |  | Name of the policy that created that java hook. |
+| message | [string](#string) |  | Short message of the Tracing Policy to inform users what is going on. |
+| tags | [string](#string) | repeated | Tags of the Tracing Policy to categorize the event. |
+
+<a name="tetragon-ProcessJavaClass"></a>
+
+### ProcessJavaClass
+ProcessJavaClass reports a JVM class callback and later state updates for
+inventory-enabled Java policies. A source URL is a JVM claim, never verified
+backing evidence. This event makes no trust classification or live-class
+assertion. Repeated identity fields allow consumers to merge the updates
+even if process enrichment is unavailable.
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| process | [Process](#tetragon-Process) |  |  |
+| pid | [uint32](#uint32) |  |  |
+| start_ticks | [uint64](#uint64) |  |  |
+| exec_ktime | [uint64](#uint64) |  |  |
+| loader_id | [uint64](#uint64) |  |  |
+| generation | [uint64](#uint64) |  |  |
+| class_name | [string](#string) |  | JVM internal form; empty for unnamed definitions |
+| class_file_major | [uint32](#uint32) |  |  |
+| class_file_minor | [uint32](#uint32) |  |  |
+| callback_byte_length | [uint32](#uint32) |  |  |
+| callback_sha256 | [bytes](#bytes) |  | Present only when callback_digest_available |
+| callback_digest_available | [bool](#bool) |  |  |
+| load_kind | [uint32](#uint32) |  |  |
+| update_kind | [JavaClassUpdateKind](#tetragon-JavaClassUpdateKind) |  |  |
+| definition_published | [bool](#bool) |  | ClassPrepare witness, not final-byte proof |
+| defining_tid | [uint32](#uint32) |  |  |
+| source_kind | [uint32](#uint32) |  | Zero means no source claim has been observed |
+| source_loader_kind | [uint32](#uint32) |  |  |
+| source_url | [string](#string) |  | Unverified JVM ProtectionDomain claim |
+| startup_capture | [bool](#bool) |  |  |
+| dropped_definitions | [uint64](#uint64) |  | Cumulative loss in this JVM ring |
+| dropped_source_claims | [uint64](#uint64) |  | Cumulative loss in this JVM ring |
+| dropped_export_events | [uint64](#uint64) |  | Cumulative export queue loss for this JVM |
+| policy_name | [string](#string) |  |  |
+| jvm_version | [string](#string) |  | JVM runtime version reported at agent handshake |
+
 <a name="tetragon-ProcessKprobe"></a>
 
 ### ProcessKprobe
@@ -936,6 +991,19 @@ User records
 | HEALTH_STATUS_TYPE_UNDEF | 0 |  |
 | HEALTH_STATUS_TYPE_STATUS | 1 |  |
 
+<a name="tetragon-JavaClassUpdateKind"></a>
+
+### JavaClassUpdateKind
+The observation that changed an unverified Java class definition. Consumers
+merge updates by pid, start_ticks, exec_ktime, loader_id, and generation.
+
+| Name | Number | Description |
+| ---- | ------ | ----------- |
+| JAVA_CLASS_UPDATE_UNSPECIFIED | 0 |  |
+| JAVA_CLASS_UPDATE_DEFINITION | 1 |  |
+| JAVA_CLASS_UPDATE_PUBLICATION | 2 |  |
+| JAVA_CLASS_UPDATE_SOURCE_CLAIM | 3 |  |
+
 <a name="tetragon-KprobeAction"></a>
 
 ### KprobeAction
@@ -1069,6 +1137,8 @@ Capability set to filter over. NOTE: you may specify only ONE set here.
 | process_throttle | [ProcessThrottle](#tetragon-ProcessThrottle) |  |  |
 | process_lsm | [ProcessLsm](#tetragon-ProcessLsm) |  |  |
 | process_usdt | [ProcessUsdt](#tetragon-ProcessUsdt) |  |  |
+| process_java | [ProcessJava](#tetragon-ProcessJava) |  |  |
+| process_java_class | [ProcessJavaClass](#tetragon-ProcessJavaClass) |  |  |
 | test | [Test](#tetragon-Test) |  |  |
 | rate_limit_info | [RateLimitInfo](#tetragon-RateLimitInfo) |  |  |
 | node_name | [string](#string) |  | Name of the node where this event was observed. |
@@ -1133,6 +1203,8 @@ GetEventsResponse event oneof.
 | PROCESS_THROTTLE | 27 |  |
 | PROCESS_LSM | 28 |  |
 | PROCESS_USDT | 29 |  |
+| PROCESS_JAVA | 30 |  |
+| PROCESS_JAVA_CLASS | 31 |  |
 | TEST | 40000 |  |
 | RATE_LIMIT_INFO | 40001 |  |
 

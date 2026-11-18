@@ -147,6 +147,7 @@ type eventCheckerHelper struct {
 	ProcessUprobe     *eventchecker.ProcessUprobeChecker     `json:"uprobe,omitempty"`
 	ProcessUsdt       *eventchecker.ProcessUsdtChecker       `json:"usdt,omitempty"`
 	ProcessJava       *eventchecker.ProcessJavaChecker       `json:"java,omitempty"`
+	ProcessJavaClass  *eventchecker.ProcessJavaClassChecker  `json:"javaClass,omitempty"`
 	ProcessLsm        *eventchecker.ProcessLsmChecker        `json:"lsm,omitempty"`
 	Test              *eventchecker.TestChecker              `json:"test,omitempty"`
 	ProcessLoader     *eventchecker.ProcessLoaderChecker     `json:"loader,omitempty"`
@@ -208,6 +209,12 @@ func (checker *EventChecker) UnmarshalJSON(b []byte) error {
 		}
 		eventChecker = helper.ProcessJava
 	}
+	if helper.ProcessJavaClass != nil {
+		if eventChecker != nil {
+			return fmt.Errorf("EventChecker: cannot define more than one checker, got %T but already had %T", helper.ProcessJavaClass, eventChecker)
+		}
+		eventChecker = helper.ProcessJavaClass
+	}
 	if helper.ProcessLsm != nil {
 		if eventChecker != nil {
 			return fmt.Errorf("EventChecker: cannot define more than one checker, got %T but already had %T", helper.ProcessLsm, eventChecker)
@@ -260,6 +267,8 @@ func (checker EventChecker) MarshalJSON() ([]byte, error) {
 		helper.ProcessUsdt = c
 	case *eventchecker.ProcessJavaChecker:
 		helper.ProcessJava = c
+	case *eventchecker.ProcessJavaClassChecker:
+		helper.ProcessJavaClass = c
 	case *eventchecker.ProcessLsmChecker:
 		helper.ProcessLsm = c
 	case *eventchecker.TestChecker:

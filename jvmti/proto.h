@@ -201,6 +201,7 @@ enum {
 	/*
 	 * u64 loader_id, u64 generation, u32 callback_byte_len,
 	 * u16 class_len, u16 load_kind, u8[32] callback_sha256,
+	 * u16 classfile_minor, u16 classfile_major,
 	 * class name (may be empty for hidden definitions). The digest is zero
 	 * when the callback bytes exceed the bounded hashing limit. Neither
 	 * identity nor matching bytes alone proves source or publication.

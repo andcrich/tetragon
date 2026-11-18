@@ -312,7 +312,7 @@ const (
 
 	recMethodDefSize   = RecHdrSize + 40 // fixed part, strings follow
 	recMethodEntrySize = RecHdrSize + 24
-	recClassDefSize    = RecHdrSize + 56
+	recClassDefSize    = RecHdrSize + 60
 )
 
 // ClassSource records report the JVM's source claim for one definition.
