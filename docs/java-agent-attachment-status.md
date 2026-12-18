@@ -79,8 +79,10 @@ failure reporting need an explicit release contract.
 - Startup and live Attach are distinct coverage states. A live-attached JVM
   has already loaded classes before observation began.
 - The current lab matrix covers Temurin JDK 17 through 27 on one Linux worker,
-  plus selected Kubernetes cases. It does not cover every vendor, libc,
-  architecture, JVM option, or mount layout.
+  plus selected Kubernetes cases. A disposable two-Pod test confirmed that
+  a custom host directory is writable from an Agent-style Pod and visible
+  read-only from an NRI-style Pod on the same node. The matrix does not cover
+  every vendor, libc, architecture, JVM option, or mount layout.
 
 ## Code and test entry points
 
