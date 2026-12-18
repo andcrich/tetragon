@@ -62,8 +62,9 @@ The bootstrap selects the C library in the running JVM process, so NRI does
 not need to infer it from the image name or entrypoint. The Agent publishes
 both implementations with stable inodes for BPF marker probes. Live Attach
 stages all three files in an executable target `/tmp` directory. Real live
-Attach passed on amd64 musl and glibc 2.12 JVMs. The native trust collector
-now verifies the inode of the implementation actually mapped by the JVM;
+Attach passed on amd64 musl and glibc 2.12 JVMs, including an Alpine JVM in
+a short-lived Kubernetes Pod. The native trust collector now verifies the
+inode of the implementation actually mapped by the JVM;
 its BPF provenance path has not yet been rerun with the bundle in Kubernetes.
 
 ## Live Attach and reconnect
@@ -135,9 +136,10 @@ need an explicit release contract.
   a custom host directory is writable from an Agent-style Pod and visible
   read-only from an NRI-style Pod on the same node. The matrix does not cover
   every vendor, libc, architecture, JVM option, or mount layout.
-- The three-file bundle has not yet run through a full Kubernetes NRI startup
-  deployment or the kernel BPF trust and method marker paths on both libc
-  families. Those are release gates for class-origin trust policy.
+- The three-file bundle passed Kubernetes live Attach on musl, but has not
+  yet run through a full Kubernetes NRI startup deployment or the kernel BPF
+  trust and method marker paths on both libc families. Those are release
+  gates for class-origin trust policy.
 
 ## Code and test entry points
 

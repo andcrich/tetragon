@@ -67,7 +67,8 @@ checks the three host files before injecting `JAVA_TOOL_OPTIONS`. A marker
 export in the bootstrap lets NRI detect when both implementation files are
 missing. The Agent publishes all three with stable inodes, attaches class
 marker probes to both implementations, and stages the bundle together for
-live Attach. Real amd64 live Attach passed on both glibc 2.12 and musl JVMs.
+live Attach. Real amd64 live Attach passed on both glibc 2.12 and musl JVMs,
+including a musl JVM in a short-lived Kubernetes Pod.
 An earlier disposable selector probe also selected musl with Alpine
 `gcompat` installed; the packaged bootstrap has not been rerun with gcompat.
 
