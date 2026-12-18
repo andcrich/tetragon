@@ -51,6 +51,10 @@
       name: cilium-run
     - mountPath: "/var/run/tetragon"
       name: tetragon-run
+{{- if .Values.rthooks.javaAgent.namespaces }}
+    - mountPath: {{ .Values.rthooks.javaAgent.hostDir | quote }}
+      name: java-agent-host-path
+{{- end }}
     - mountPath: {{ .Values.exportDirectory | quote }}
       name: export-logs
     - mountPath: "/procRoot"

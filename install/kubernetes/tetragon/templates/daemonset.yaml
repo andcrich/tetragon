@@ -93,6 +93,12 @@ spec:
         hostPath:
           path: /var/run/tetragon
           type: DirectoryOrCreate
+{{- if .Values.rthooks.javaAgent.namespaces }}
+      - name: java-agent-host-path
+        hostPath:
+          path: {{ .Values.rthooks.javaAgent.hostDir | quote }}
+          type: DirectoryOrCreate
+{{- end }}
       - name: export-logs
         hostPath:
           path: {{ .Values.exportDirectory | quote }}
