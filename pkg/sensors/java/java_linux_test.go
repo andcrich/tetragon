@@ -26,7 +26,7 @@ func TestPolicyHandlerValidatesPatches(t *testing.T) {
 		Spec: api.TracingPolicySpec{
 			Java: &api.JavaSpec{
 				Patches: []api.JavaPatch{{
-					Class:     "com.example.Foo",
+					Class:     "com/example/Foo",
 					ClassFile: []byte{0xca, 0xfe, 0xba, 0xbe},
 				}},
 			},
@@ -36,15 +36,15 @@ func TestPolicyHandlerValidatesPatches(t *testing.T) {
 	require.ErrorContains(t, err, "javaFeatureVersions")
 }
 
-func TestPolicyHandlerRejectsTrustUntilBackend(t *testing.T) {
+func TestPolicyHandlerRejectsTrustWithoutRestrictions(t *testing.T) {
 	policy := &api.TracingPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "trust-policy"},
 		Spec: api.TracingPolicySpec{Java: &api.JavaSpec{
-			Trust: &api.JavaTrust{LowerTrust: api.JavaRestrictions{DenyNetwork: true}},
+			Trust: &api.JavaTrust{},
 		}},
 	}
 	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
-	require.ErrorContains(t, err, "lower-trust backend is not integrated")
+	require.ErrorContains(t, err, "requires at least one restricted operation")
 }
 
 func TestInventoryOnlyPolicyLoadsWithoutBPFPrograms(t *testing.T) {
