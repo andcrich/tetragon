@@ -536,9 +536,9 @@ func (s *Server) handle(conn *net.UnixConn) {
 		trustPending: make(map[uint64]time.Time),
 		applied:      make(map[uint32]bool),
 	}
-	// Publish the session only while its command lock is held. A concurrent
-	// AllowProcess or SetPolicy may find it immediately, but must wait until
-	// the ring descriptor has been delivered before sending policy commands.
+	// Publish the session only while its command lock is held. Concurrent
+	// policy changes must follow the complete initial policy snapshot, so a
+	// removal cannot run before an initial commit and then be undone by it.
 	c.mu.Lock()
 	s.mu.Lock()
 	s.sessions[c] = struct{}{}
@@ -566,26 +566,29 @@ func (s *Server) handle(conn *net.UnixConn) {
 		s.mu.Unlock()
 		_ = ring.Close()
 	}()
-	if err := c.sendRing(); err != nil {
-		c.mu.Unlock()
-		return
-	}
+	initErr := func() error {
+		if err := c.sendRing(); err != nil {
+			return err
+		}
+		for _, p := range policies {
+			if err := c.applyLocked(p); err != nil {
+				return err
+			}
+		}
+		for _, p := range policies {
+			if err := c.prepareTrustLocked(p); err != nil {
+				logger.GetLogger().Error("Java trust startup enrollment failed", "pid", c.pid, "error", err)
+				return err
+			}
+		}
+		if startup {
+			return c.commandLocked(MsgStartReady, nil)
+		}
+		return nil
+	}()
 	c.mu.Unlock()
-	for _, p := range policies {
-		if err := c.apply(p); err != nil {
-			return
-		}
-	}
-	for _, p := range policies {
-		if err := c.prepareTrust(p); err != nil {
-			logger.GetLogger().Error("Java trust startup enrollment failed", "pid", c.pid, "error", err)
-			return
-		}
-	}
-	if startup {
-		if err := c.command(MsgStartReady, nil); err != nil {
-			return
-		}
+	if initErr != nil {
+		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -734,12 +737,6 @@ func (c *session) sendRing() error {
 	return sendErr
 }
 
-func (c *session) command(typ uint16, payload []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.commandLocked(typ, payload)
-}
-
 func (c *session) commandLocked(typ uint16, payload []byte) error {
 	c.seq++
 	seq := c.seq
@@ -788,6 +785,12 @@ func (c *session) commandLocked(typ uint16, payload []byte) error {
 func (c *session) apply(p Policy) (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.applyLocked(p)
+}
+
+// applyLocked runs as part of the initial session handoff or a later policy
+// update. The caller serializes it with every other command on this session.
+func (c *session) applyLocked(p Policy) (err error) {
 	if c.applied[p.ID] {
 		return nil
 	}

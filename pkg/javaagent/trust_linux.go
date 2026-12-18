@@ -227,12 +227,10 @@ func classSourceProofWitness(backend *TrustBackend, e ClassEvidence,
 // prepareTrust runs only for a fresh startup connection after the marker and
 // operation programs have loaded, before START_READY releases application
 // threads. Missing execution identity is a hard enrollment failure.
-func (c *session) prepareTrust(p Policy) error {
+func (c *session) prepareTrustLocked(p Policy) error {
 	if p.Trust == nil {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.startup || !c.gcEvents || c.execKtime == 0 || c.pid == 0 || c.startTicks == 0 ||
 		p.Trust.Targets == nil || p.Trust.Classes == nil ||
 		p.Trust.SourceProof == nil ||
