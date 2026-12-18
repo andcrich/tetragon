@@ -12,7 +12,7 @@ LDFLAGS += -shared -pthread
 .PHONY: all clean
 all: $(OUT)
 
-$(OUT): jvmti_agent.c sha256.h ../../../jvmti/proto.h
+$(OUT): jvmti_agent.c sha256.h ../../../jvmti/proto.h ../../../jvmti/tetragonhook.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 clean:
