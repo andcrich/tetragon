@@ -3434,7 +3434,18 @@ static int request_capabilities(void)
 static int start_control_thread(void)
 {
 	pthread_t thread;
-	int perr = pthread_create(&thread, NULL, control_thread, NULL);
+	pthread_attr_t attr;
+	int perr = pthread_attr_init(&attr);
+	if (perr != 0)
+		return -1;
+	/* The control thread calls deep JVMTI paths while keeping a 64 KiB
+	 * receive buffer on its stack. musl's default pthread stack is too
+	 * small for RetransformClasses and can crash the JVM.
+	 */
+	perr = pthread_attr_setstacksize(&attr, 4 * 1024 * 1024);
+	if (perr == 0)
+		perr = pthread_create(&thread, &attr, control_thread, NULL);
+	pthread_attr_destroy(&attr);
 	if (perr != 0) {
 		fprintf(stderr, "tetragon-jvmti: control thread create failed %d\n",
 			perr);
