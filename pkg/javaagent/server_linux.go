@@ -536,6 +536,10 @@ func (s *Server) handle(conn *net.UnixConn) {
 		trustPending: make(map[uint64]time.Time),
 		applied:      make(map[uint32]bool),
 	}
+	// Publish the session only while its command lock is held. A concurrent
+	// AllowProcess or SetPolicy may find it immediately, but must wait until
+	// the ring descriptor has been delivered before sending policy commands.
+	c.mu.Lock()
 	s.mu.Lock()
 	s.sessions[c] = struct{}{}
 	policies := make([]Policy, 0, len(s.policies))
@@ -550,6 +554,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 	if len(policies) == 0 {
 		delete(s.sessions, c)
 		s.mu.Unlock()
+		c.mu.Unlock()
 		_ = ring.Close()
 		return
 	}
@@ -562,8 +567,10 @@ func (s *Server) handle(conn *net.UnixConn) {
 		_ = ring.Close()
 	}()
 	if err := c.sendRing(); err != nil {
+		c.mu.Unlock()
 		return
 	}
+	c.mu.Unlock()
 	for _, p := range policies {
 		if err := c.apply(p); err != nil {
 			return

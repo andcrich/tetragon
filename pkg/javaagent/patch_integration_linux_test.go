@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -275,6 +276,7 @@ func TestRealJVMPatchReconnect(t *testing.T) {
 	if err := second.AllowProcess(2, pid, startTicks); err != nil {
 		t.Fatal(err)
 	}
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		second.mu.Lock()
 		var current *session
@@ -285,16 +287,22 @@ func TestRealJVMPatchReconnect(t *testing.T) {
 			}
 		}
 		second.mu.Unlock()
-		if current != nil {
-			current.mu.Lock()
+		if current != nil && current.mu.TryLock() {
 			applied := current.applied[2]
 			current.mu.Unlock()
 			if applied {
 				break
 			}
 		}
-		if ctx.Err() != nil {
-			t.Fatalf("replacement controller did not apply its policy: %s", stderr.String())
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			second.mu.Lock()
+			sessionCount := len(second.sessions)
+			second.mu.Unlock()
+			threads, _ := exec.Command("ps", "-L", "-o", "tid,stat,wchan:24,comm",
+				"-p", strconv.Itoa(int(pid))).CombinedOutput()
+			_, socketErr := os.Stat(path)
+			t.Fatalf("replacement controller did not apply its policy: sessions=%d socket=%v\nthreads:\n%s\nstderr:\n%s",
+				sessionCount, socketErr, threads, stderr.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
