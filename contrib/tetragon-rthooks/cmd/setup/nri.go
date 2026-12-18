@@ -50,7 +50,8 @@ func (p *plugin) CreateContainer(
 	}
 	adjust.AddHooks(&hooks)
 	if err := p.addJavaAgent(adjust, pod, container); err != nil {
-		return nil, nil, err
+		p.log.Error("Skipped Java startup agent adjustment", "name", container.Name,
+			"namespace", pod.Namespace, "error", err)
 	}
 	p.log.Info("Added tetragon-oci-hook to container", "name", container.Name, "id", container.Id)
 	return adjust, nil, nil
@@ -74,6 +75,13 @@ func (p *plugin) addJavaAgent(adjust *api.ContainerAdjustment, pod *api.PodSandb
 	}
 	if !filepath.IsAbs(p.conf.JavaAgentHostDir) {
 		return fmt.Errorf("Java agent host directory must be absolute")
+	}
+	noexec, err := javaAgentFilesystemNoexec(p.conf.JavaAgentHostDir)
+	if err != nil {
+		return fmt.Errorf("inspect Java agent filesystem: %w", err)
+	}
+	if noexec {
+		return fmt.Errorf("Java agent filesystem is mounted noexec")
 	}
 	for _, name := range []string{"tetragon-jvmti.so", "java.sock"} {
 		info, err := os.Stat(filepath.Join(p.conf.JavaAgentHostDir, name))

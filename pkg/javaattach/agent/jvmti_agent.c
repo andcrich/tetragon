@@ -7,8 +7,10 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/syscall.h>
+#include <fcntl.h>
 #include <linux/futex.h>
 #include <time.h>
 #include <unistd.h>
@@ -3276,12 +3278,16 @@ static void *control_thread(void *unused)
 	}
 }
 
-static int connect_control(const char *path)
+static int connect_control(const char *path, int startup)
 {
 	if (!path ||
 	    strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path))
 		return -1;
-	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	/* A full accept queue must not block a JVM in Agent_OnLoad. */
+	int flags = SOCK_SEQPACKET | SOCK_CLOEXEC;
+	if (startup)
+		flags |= SOCK_NONBLOCK;
+	int fd = socket(AF_UNIX, flags, 0);
 	if (fd < 0)
 		return -1;
 	struct sockaddr_un addr = {.sun_family = AF_UNIX};
@@ -3289,6 +3295,13 @@ static int connect_control(const char *path)
 	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
 		close(fd);
 		return -1;
+	}
+	if (startup) {
+		int current = fcntl(fd, F_GETFL);
+		if (current < 0 || fcntl(fd, F_SETFL, current & ~O_NONBLOCK) != 0) {
+			close(fd);
+			return -1;
+		}
 	}
 	return fd;
 }
@@ -3298,7 +3311,7 @@ static int connect_control(const char *path)
 // a second time. The new controller sends a fresh ring and policy snapshot.
 static int reconnect_control(void)
 {
-	int fd = connect_control(g_control_path);
+	int fd = connect_control(g_control_path, 0);
 	if (fd < 0)
 		return -1;
 	struct timeval timeout = {.tv_sec = 10};
@@ -3332,7 +3345,11 @@ static int reconnect_control(void)
 	    n < 16 || rd16(buf) != TG_MSG_RING || passed < 0)
 		goto fail_passed;
 	size_t len = (size_t)rd64(buf + 8);
-	if (len < TG_RING_HDR_SIZE + 1024 || len > 64 * 1024 * 1024)
+	struct stat ring_stat;
+	if (len < TG_RING_HDR_SIZE + 1024 || len > 64 * 1024 * 1024 ||
+	    ((len - TG_RING_HDR_SIZE) & (len - TG_RING_HDR_SIZE - 1)) != 0 ||
+	    fstat(passed, &ring_stat) != 0 || ring_stat.st_size < 0 ||
+	    (uint64_t)ring_stat.st_size < len)
 		goto fail_passed;
 	void *map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
 			 passed, 0);
@@ -3480,6 +3497,28 @@ fail:
 	return -1;
 }
 
+static void disable_agent_callbacks(void)
+{
+	jvmtiEventCallbacks disabled = {0};
+	(*g_jvmti)->SetEventNotificationMode(g_jvmti, JVMTI_DISABLE,
+		JVMTI_EVENT_CLASS_FILE_LOAD_HOOK, NULL);
+	(*g_jvmti)->SetEventNotificationMode(g_jvmti, JVMTI_DISABLE,
+		JVMTI_EVENT_CLASS_PREPARE, NULL);
+	if (g_frame_pop_available)
+		(*g_jvmti)->SetEventNotificationMode(g_jvmti, JVMTI_DISABLE,
+			JVMTI_EVENT_FRAME_POP, NULL);
+	if (g_gc_events_available) {
+		(*g_jvmti)->SetEventNotificationMode(g_jvmti, JVMTI_DISABLE,
+			JVMTI_EVENT_GARBAGE_COLLECTION_START, NULL);
+		(*g_jvmti)->SetEventNotificationMode(g_jvmti, JVMTI_DISABLE,
+			JVMTI_EVENT_GARBAGE_COLLECTION_FINISH, NULL);
+	}
+	(*g_jvmti)->SetEventNotificationMode(g_jvmti, JVMTI_DISABLE,
+		JVMTI_EVENT_VM_INIT, NULL);
+	(*g_jvmti)->SetEventCallbacks(g_jvmti, &disabled, sizeof(disabled));
+	g_startup_initializing = 0;
+}
+
 static void JNICALL startup_vm_init(jvmtiEnv *jvmti, JNIEnv *jni,
 				    jthread thread)
 {
@@ -3487,8 +3526,13 @@ static void JNICALL startup_vm_init(jvmtiEnv *jvmti, JNIEnv *jni,
 	(void)thread;
 	if (java_feature_from_jni(jni) != 0 ||
 	    define_hook_class(jni) != 0 || start_source_worker() != 0 ||
-	    start_control_thread() != 0)
-		(*jni)->FatalError(jni, "tetragon-jvmti: startup initialization failed");
+	    start_control_thread() != 0) {
+		fprintf(stderr, "tetragon-jvmti: startup VMInit failed\n");
+		if ((*jni)->ExceptionCheck(jni))
+			(*jni)->ExceptionClear(jni);
+		disable_agent_callbacks();
+		cleanup_control_session();
+	}
 }
 
 static jint initialize_agent(JavaVM *vm, char *options, int startup)
@@ -3496,39 +3540,41 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	g_trace_transforms = getenv("TETRAGON_JVMTI_TRACE_TRANSFORMS") != NULL;
 	if (!options || !options[0]) {
 		fprintf(stderr, "tetragon-jvmti: no socket option\n");
-		return JNI_ERR;
+		return startup ? JNI_OK : JNI_ERR;
 	}
 	g_vm = vm;
 	pthread_mutex_lock(&g_lock);
 	int already_attached = g_sock >= 0;
 	pthread_mutex_unlock(&g_lock);
 	if (already_attached)
-		return JNI_ERR;
+		return startup ? JNI_OK : JNI_ERR;
 	if (strlen(options) >= sizeof(g_control_path))
-		return JNI_ERR;
+		return startup ? JNI_OK : JNI_ERR;
 	strcpy(g_control_path, options);
 	if ((*vm)->GetEnv(vm, (void **)&g_jvmti, JVMTI_VERSION_1_2) != JNI_OK ||
 	    !g_jvmti) {
 		fprintf(stderr, "tetragon-jvmti: GetEnv failed\n");
-		return JNI_ERR;
+		return startup ? JNI_OK : JNI_ERR;
 	}
 	jvmtiCapabilities potential = {0};
 	if ((*g_jvmti)->GetPotentialCapabilities(g_jvmti, &potential) ==
 	    JVMTI_ERROR_NONE)
 		g_gc_events_available =
 		    potential.can_generate_garbage_collection_events != 0;
-	int control_fd = connect_control(options);
+	int control_fd = connect_control(options, startup);
 	if (control_fd < 0) {
 		fprintf(stderr, "tetragon-jvmti: connect failed for %s: %s\n",
 			options, strerror(errno));
-		return JNI_ERR;
+		return startup ? JNI_OK : JNI_ERR;
 	}
 	if (startup) {
-		struct timeval timeout = {.tv_sec = 15};
+		struct timeval timeout = {.tv_sec = 5};
 		if (setsockopt(control_fd, SOL_SOCKET, SO_RCVTIMEO,
+			       &timeout, sizeof(timeout)) != 0 ||
+	    setsockopt(control_fd, SOL_SOCKET, SO_SNDTIMEO,
 			       &timeout, sizeof(timeout)) != 0) {
 			close(control_fd);
-			return JNI_ERR;
+			return JNI_OK;
 		}
 	}
 	pthread_mutex_lock(&g_lock);
@@ -3553,7 +3599,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	if (send(g_sock, packet, 14 + version_len, MSG_NOSIGNAL) !=
 	    (ssize_t)(14 + version_len)) {
 		fprintf(stderr, "tetragon-jvmti: HELLO send failed\n");
-		return JNI_ERR;
+		goto fail_connected;
 	}
 	unsigned char buf[TG_MSG_MAX_SIZE];
 	size_t n = 0;
@@ -3574,25 +3620,32 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 			"tetragon-jvmti: ring handoff failed n=%zu type=%u "
 			"fd=%d errno=%s\n",
 			n, n >= 2 ? rd16(buf) : 0, passed, strerror(errno));
-		return JNI_ERR;
-	}
-	if (request_capabilities() != 0) {
-		close(passed);
-		return JNI_ERR;
-	}
-	g_ring_len = (size_t)rd64(buf + 8);
-	if (g_ring_len < TG_RING_HDR_SIZE + 1024) {
-		fprintf(stderr, "tetragon-jvmti: invalid ring length %zu\n",
-			g_ring_len);
-		return JNI_ERR;
+		if (passed >= 0)
+			close(passed);
+		goto fail_connected;
 	}
 	g_ring_fd = passed;
+	if (request_capabilities() != 0) {
+		goto fail_connected;
+	}
+	g_ring_len = (size_t)rd64(buf + 8);
+	struct stat ring_stat;
+	if (g_ring_len < TG_RING_HDR_SIZE + 1024 ||
+	    g_ring_len > 64 * 1024 * 1024 ||
+	    ((g_ring_len - TG_RING_HDR_SIZE) &
+	     (g_ring_len - TG_RING_HDR_SIZE - 1)) != 0 ||
+	    fstat(g_ring_fd, &ring_stat) != 0 || ring_stat.st_size < 0 ||
+	    (uint64_t)ring_stat.st_size < g_ring_len) {
+		fprintf(stderr, "tetragon-jvmti: invalid ring length %zu\n",
+			g_ring_len);
+		goto fail_connected;
+	}
 	g_ring_map = mmap(NULL, g_ring_len, PROT_READ | PROT_WRITE, MAP_SHARED,
 			  g_ring_fd, 0);
 	if (g_ring_map == MAP_FAILED) {
 		fprintf(stderr, "tetragon-jvmti: mmap ring failed %s\n",
 			strerror(errno));
-		return JNI_ERR;
+		goto fail_connected;
 	}
 	g_ring = (struct tg_ring_hdr *)g_ring_map;
 	if (g_ring->magic != TG_RING_MAGIC ||
@@ -3603,7 +3656,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 			"version=%u size=%lu len=%zu\n",
 			g_ring->magic, g_ring->version,
 			(unsigned long)g_ring->data_size, g_ring_len);
-		return JNI_ERR;
+		goto fail_connected;
 	}
 	jvmtiError jerr;
 	JNIEnv *jni = NULL;
@@ -3613,7 +3666,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	     define_hook_class(jni) != 0 || start_source_worker() != 0)) {
 		fprintf(stderr, "tetragon-jvmti: failed to define TetragonHook "
 				"bootstrap class\n");
-		return JNI_ERR;
+		goto fail_connected;
 	}
 	jvmtiEventCallbacks callbacks = {0};
 	callbacks.ClassFileLoadHook = class_file_load_hook;
@@ -3631,7 +3684,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	if (jerr != JVMTI_ERROR_NONE) {
 		fprintf(stderr, "tetragon-jvmti: SetEventCallbacks failed %d\n",
 			jerr);
-		return JNI_ERR;
+		goto fail_connected;
 	}
 	jerr = (*g_jvmti)->SetEventNotificationMode(
 	    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_CLASS_FILE_LOAD_HOOK, NULL);
@@ -3639,14 +3692,14 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 		fprintf(stderr,
 			"tetragon-jvmti: enable class load hook failed %d\n",
 			jerr);
-		return JNI_ERR;
+		goto fail_connected;
 	}
 	jerr = (*g_jvmti)->SetEventNotificationMode(
 	    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, NULL);
 	if (jerr != JVMTI_ERROR_NONE) {
 		fprintf(stderr, "tetragon-jvmti: enable class prepare failed %d\n",
 			jerr);
-		return JNI_ERR;
+		goto fail_connected;
 	}
 	if (g_frame_pop_available) {
 		jerr = (*g_jvmti)->SetEventNotificationMode(
@@ -3655,7 +3708,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 			fprintf(stderr,
 				"tetragon-jvmti: enable frame pop hook failed %d\n",
 				jerr);
-			return JNI_ERR;
+			goto fail_connected;
 		}
 	}
 	if (g_gc_events_available) {
@@ -3666,7 +3719,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 			fprintf(stderr,
 				"tetragon-jvmti: enable GC start failed %d\n",
 				jerr);
-			return JNI_ERR;
+			goto fail_connected;
 		}
 		jerr = (*g_jvmti)->SetEventNotificationMode(
 		    g_jvmti, JVMTI_ENABLE,
@@ -3675,7 +3728,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 			fprintf(stderr,
 				"tetragon-jvmti: enable GC finish failed %d\n",
 				jerr);
-			return JNI_ERR;
+			goto fail_connected;
 		}
 	}
 	if (startup) {
@@ -3684,31 +3737,39 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 		if (jerr != JVMTI_ERROR_NONE) {
 			fprintf(stderr, "tetragon-jvmti: enable VMInit failed %d\n",
 				jerr);
-			return JNI_ERR;
+			goto fail_connected;
 		}
 		g_startup_initializing = 1;
 		for (;;) {
 			int fd = -1;
 			if (receive_packet(buf, sizeof(buf), &n, &fd) != 0) {
 				fprintf(stderr, "tetragon-jvmti: startup policy handoff failed\n");
-				return JNI_ERR;
+				goto fail_connected;
 			}
 			if (fd >= 0)
 				close(fd);
 			uint16_t type = rd16(buf);
 			if (handle_command(buf, n) != 0)
-				return JNI_ERR;
+				goto fail_connected;
 			if (type == TG_MSG_START_READY)
 				break;
 		}
 		g_startup_initializing = 0;
 		struct timeval no_timeout = {0};
 		if (setsockopt(control_fd, SOL_SOCKET, SO_RCVTIMEO,
+			       &no_timeout, sizeof(no_timeout)) != 0 ||
+		    setsockopt(control_fd, SOL_SOCKET, SO_SNDTIMEO,
 			       &no_timeout, sizeof(no_timeout)) != 0)
-			return JNI_ERR;
+			goto fail_connected;
 		return JNI_OK;
 	}
-	return start_control_thread() == 0 ? JNI_OK : JNI_ERR;
+	if (start_control_thread() == 0)
+		return JNI_OK;
+
+fail_connected:
+	disable_agent_callbacks();
+	cleanup_control_session();
+	return startup ? JNI_OK : JNI_ERR;
 }
 
 JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)

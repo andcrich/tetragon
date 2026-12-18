@@ -4,6 +4,9 @@
 package main
 
 import (
+	"context"
+	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -45,5 +48,26 @@ func TestJavaAgentRuntimeAdjustment(t *testing.T) {
 	}
 	if err := p.addJavaAgent(&api.ContainerAdjustment{}, &api.PodSandbox{Namespace: "java-demo"}, container); err == nil {
 		t.Fatal("missing startup agent was accepted")
+	}
+}
+
+func TestMissingJavaStartupResourceDoesNotRejectContainer(t *testing.T) {
+	p := &plugin{
+		conf: &Install{
+			LocalBinary:         "/usr/bin/tetragon-oci-hook",
+			JavaAgentNamespaces: "java-demo",
+			JavaAgentHostDir:    t.TempDir(),
+		},
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	adjust, updates, err := p.CreateContainer(context.Background(),
+		&api.PodSandbox{Namespace: "java-demo"},
+		&api.Container{Name: "app"})
+	if err != nil || adjust == nil || len(updates) != 0 {
+		t.Fatalf("container creation blocked by missing Java agent: adjustment=%v updates=%v error=%v",
+			adjust, updates, err)
+	}
+	if len(adjust.Mounts) != 0 || len(adjust.Env) != 0 {
+		t.Fatalf("partial Java startup adjustment: mounts=%v env=%v", adjust.Mounts, adjust.Env)
 	}
 }

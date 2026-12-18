@@ -332,6 +332,22 @@ func TestStartupSkipsRealJVMWithoutMatchingPolicy(t *testing.T) {
 	}
 }
 
+func TestStartupAgentWithoutControllerKeepsJVMRunning(t *testing.T) {
+	java := os.Getenv("TG_TEST_JAVA")
+	agent := os.Getenv("TG_TEST_JVM_AGENT")
+	if java == "" || agent == "" {
+		t.Skip("set TG_TEST_JAVA and TG_TEST_JVM_AGENT for the JDK startup test")
+	}
+	missing := filepath.Join(t.TempDir(), "missing-java.sock")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, java,
+		"-agentpath:"+agent+"="+missing, "-version").CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "version \"") {
+		t.Fatalf("JVM stopped when its controller was missing: %v\n%s", err, output)
+	}
+}
+
 func TestPatchClassVersionConflict(t *testing.T) {
 	s := NewServer("/tmp/unused-java-patch-test.sock", nil)
 	first := Policy{ID: 1, Name: "first", Patches: []Patch{{
