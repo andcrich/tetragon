@@ -219,6 +219,20 @@ func (event *ProcessJava) SetAncestors(ps []*Process) {
 
 // Encapsulate implements the Event interface.
 // Returns the event wrapped by its GetEventsResponse_* type.
+func (event *ProcessJavaClass) Encapsulate() IsGetEventsResponse_Event {
+	return &GetEventsResponse_ProcessJavaClass{
+		ProcessJavaClass: event,
+	}
+}
+
+// SetProcess implements the ProcessEvent interface.
+// Sets the Process field of an event.
+func (event *ProcessJavaClass) SetProcess(p *Process) {
+	event.Process = p
+}
+
+// Encapsulate implements the Event interface.
+// Returns the event wrapped by its GetEventsResponse_* type.
 func (event *ProcessLsm) Encapsulate() IsGetEventsResponse_Event {
 	return &GetEventsResponse_ProcessLsm{
 		ProcessLsm: event,
@@ -314,6 +328,8 @@ func UnwrapGetEventsResponse(response *GetEventsResponse) interface{} {
 		return ev.ProcessUsdt
 	case *GetEventsResponse_ProcessJava:
 		return ev.ProcessJava
+	case *GetEventsResponse_ProcessJavaClass:
+		return ev.ProcessJavaClass
 	case *GetEventsResponse_ProcessLsm:
 		return ev.ProcessLsm
 	case *GetEventsResponse_Test:

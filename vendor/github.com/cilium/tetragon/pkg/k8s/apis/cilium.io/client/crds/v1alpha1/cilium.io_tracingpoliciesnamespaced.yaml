@@ -1685,9 +1685,59 @@ spec:
                 - message: The hostSelector should be either null or {}.
                   rule: '!has(self.matchLabels) && !has(self.matchExpressions)'
               java:
-                description: Java runtime method monitoring and class patching for
-                  HotSpot JVMs.
+                description: Java runtime method monitoring and bounded startup lower-trust restrictions for HotSpot JVMs. Class patching and general enforcement remain separate capabilities.
                 properties:
+                  trust:
+                    description: Lower-trust operation restrictions, independent
+                      of class or method names, for the bounded JVMTI startup profile.
+                    properties:
+                      lowerTrust:
+                        properties:
+                          action:
+                            enum:
+                            - LogOnly
+                            - Deny
+                            - TerminateJVM
+                            type: string
+                          denyExec:
+                            type: boolean
+                          denyNetwork:
+                            type: boolean
+                          files:
+                            items:
+                              properties:
+                                access:
+                                  items:
+                                    enum:
+                                    - Read
+                                    - Write
+                                    type: string
+                                  maxItems: 2
+                                  minItems: 1
+                                  type: array
+                                match:
+                                  enum:
+                                  - Exact
+                                  - Tree
+                                  type: string
+                                path:
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - path
+                              - match
+                              - access
+                              type: object
+                            maxItems: 64
+                            type: array
+                        type: object
+                      missingEvidence:
+                        description: Restrict applies lowerTrust to operations with incomplete Java evidence (the default); Ignore skips this Java policy for those operations without classifying the code as trusted or bypassing other policies.
+                        enum:
+                        - Restrict
+                        - Ignore
+                        type: string
+                    type: object
                   hooks:
                     description: A list of hooks selecting Java methods to monitor.
                     items:
@@ -1716,6 +1766,80 @@ spec:
                                 description: JVM method descriptor selecting a single
                                   overload, for example (Ljava/lang/String;)Z.
                                 type: string
+                              input:
+                                description: Input evaluates a bounded argument predicate
+                                  before this method body. It is independent of java.trust.lowerTrust
+                                  operation restrictions.
+                                properties:
+                                  action:
+                                    enum:
+                                    - LogOnly
+                                    - Deny
+                                    - TerminateJVM
+                                    type: string
+                                  anyOf:
+                                    items:
+                                      properties:
+                                        allOf:
+                                          items:
+                                            properties:
+                                              modulus:
+                                                format: int32
+                                                type: integer
+                                              number:
+                                                format: int32
+                                                type: integer
+                                              offset:
+                                                format: int32
+                                                type: integer
+                                              operator:
+                                                enum:
+                                                - LengthAtLeast
+                                                - LengthAtMost
+                                                - LengthEquals
+                                                - LengthModulo
+                                                - At
+                                                - Equals
+                                                - StartsWith
+                                                - EndsWith
+                                                - Contains
+                                                type: string
+                                              value:
+                                                type: string
+                                              valueHex:
+                                                type: string
+                                            required:
+                                            - operator
+                                            type: object
+                                          maxItems: 8
+                                          minItems: 1
+                                          type: array
+                                      required:
+                                      - allOf
+                                      type: object
+                                    maxItems: 4
+                                    minItems: 1
+                                    type: array
+                                  argument:
+                                    maximum: 15
+                                    type: integer
+                                  kind:
+                                    enum:
+                                    - String
+                                    - ByteArray
+                                    type: string
+                                  onUnknown:
+                                    enum:
+                                    - Ignore
+                                    - ApplyAction
+                                    type: string
+                                required:
+                                - argument
+                                - kind
+                                - action
+                                - onUnknown
+                                - anyOf
+                                type: object
                               name:
                                 description: Method name. All overloads are matched
                                   unless a descriptor is set.
@@ -1739,24 +1863,71 @@ spec:
                         rule: has(self.class) != has(self.classPrefix)
                     maxItems: 64
                     type: array
+                  inventory:
+                    description: |-
+                      Inventory observes class definitions in selected JVMs without adding
+                      method hooks or enforcement. Observed definitions are not necessarily
+                      still loaded, and source claims alone do not establish trust.
+                    type: boolean
                   patches:
-                    description: A list of class replacements applied to the target
-                      JVMs.
+                    description: Class replacement rules for JVMs connected to the
+                      agent. Already loaded classes require a JVMTI-compatible
+                      schema. Unloading stops future replacements; installed
+                      bytes remain.
                     items:
                       properties:
                         class:
-                          description: Class to replace, in Java dotted form, for
-                            example com.example.Handler.
+                          description: Exact JVM internal class name, for example
+                            com/example/Handler.
+                          minLength: 1
                           type: string
                         classFile:
-                          description: Complete replacement class file (base64-encoded
-                            in YAML/JSON).
+                          description: Complete replacement class file, at most
+                            60 KiB (base64-encoded in YAML/JSON).
                           format: byte
+                          type: string
+                        javaFeatureVersions:
+                          description: Java feature versions for which this rule applies.
+                          items:
+                            minimum: 1
+                            maximum: 255
+                            type: integer
+                          minItems: 1
+                          maxItems: 16
+                          type: array
+                        knownBadSHA256:
+                          description: SHA-256 digests selected by KnownBad.
+                          items:
+                            pattern: ^[0-9a-f]{64}$
+                            type: string
+                          maxItems: 32
+                          type: array
+                        knownGoodSHA256:
+                          description: Accepted SHA-256 digests; must include classFile.
+                          items:
+                            pattern: ^[0-9a-f]{64}$
+                            type: string
+                          minItems: 1
+                          maxItems: 32
+                          type: array
+                        match:
+                          description: Digest condition that triggers replacement.
+                          enum:
+                          - KnownBad
+                          - NotKnownGood
                           type: string
                       required:
                       - class
                       - classFile
+                      - javaFeatureVersions
+                      - knownGoodSHA256
+                      - match
                       type: object
+                      x-kubernetes-validations:
+                      - message: KnownBad requires knownBadSHA256
+                        rule: self.match != 'KnownBad' || (has(self.knownBadSHA256) && size(self.knownBadSHA256) > 0)
+                      - message: NotKnownGood cannot specify knownBadSHA256
+                        rule: self.match != 'NotKnownGood' || !has(self.knownBadSHA256) || size(self.knownBadSHA256) == 0
                     maxItems: 32
                     type: array
                   targets:
@@ -1767,9 +1938,8 @@ spec:
                       executables:
                         description: |-
                           Exact executable paths (as seen by the process in /proc/<pid>/exe)
-                          of JVMs the policy applies to. Tetragon enables the HotSpot attach
-                          interface before startup for these executables by setting
-                          JAVA_TOOL_OPTIONS to the required HotSpot flags (replacing its prior value).
+                          of JVMs the policy applies to. NRI supplies the JVMTI startup agent
+                          for configured namespaces without changing the Pod specification.
                         items:
                           type: string
                         type: array
@@ -1782,8 +1952,8 @@ spec:
                     type: object
                 type: object
                 x-kubernetes-validations:
-                - message: java needs at least one hook, patch, or executable target
-                  rule: (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches)
+                - message: java needs inventory, trust configuration, a hook, patch, or executable target
+                  rule: (has(self.inventory) && self.inventory) || has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches)
                     && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables)
                     && size(self.targets.executables) > 0)
               kprobes:

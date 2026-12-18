@@ -168,8 +168,17 @@ type TracingPolicySpec struct {
 	States []State `json:"state,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="(has(self.hooks) && size(self.hooks) > 0) || (has(self.patches) && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables) && size(self.targets.executables) > 0)",message="java needs at least one hook, patch, or executable target"
+// +kubebuilder:validation:XValidation:rule="(has(self.inventory) && self.inventory) || has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches) && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables) && size(self.targets.executables) > 0)",message="java needs inventory, trust configuration, a hook, patch, or executable target"
 type JavaSpec struct {
+	// Inventory observes class definitions in selected JVMs without adding
+	// method hooks or enforcement. Observed definitions are not necessarily
+	// still loaded, and source claims alone do not establish trust.
+	// +kubebuilder:validation:Optional
+	Inventory bool `json:"inventory,omitempty"`
+	// Trust describes lower-trust operation restrictions backed by the
+	// startup JVMTI source and managed method-scope profile.
+	// +kubebuilder:validation:Optional
+	Trust *JavaTrust `json:"trust,omitempty"`
 	// +kubebuilder:validation:Optional
 	// Targets selects the JVMs the policy applies to. If omitted, the policy
 	// applies to all HotSpot JVMs (within the policy pod/container selectors).
@@ -180,16 +189,66 @@ type JavaSpec struct {
 	Hooks []JavaHook `json:"hooks,omitempty"`
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:MaxItems=32
-	// A list of class replacements applied to the target JVMs.
+	// Class replacement rules applied to JVMs already connected to the agent.
+	// Already loaded classes require a JVMTI-compatible schema. Unloading this
+	// policy stops future replacements; bytes already installed remain in place.
 	Patches []JavaPatch `json:"patches,omitempty"`
+}
+
+// JavaTrust configures restrictions for lower-trust Java code. It does not
+// select classes or methods by name.
+type JavaTrust struct {
+	// LowerTrust specifies operations restricted for lower-trust code.
+	// +kubebuilder:validation:Optional
+	LowerTrust JavaRestrictions `json:"lowerTrust,omitempty"`
+	// MissingEvidence controls this policy's treatment of an operation whose
+	// Java call stack cannot be fully classified. Restrict (the default)
+	// applies LowerTrust; Ignore skips this policy's restriction. Ignore does
+	// not classify the code as trusted or bypass other policies.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=Restrict;Ignore
+	MissingEvidence string `json:"missingEvidence,omitempty"`
+}
+
+// JavaRestrictions describes lower-trust operation restrictions.
+type JavaRestrictions struct {
+	// Action selects LogOnly, Deny, or TerminateJVM for restricted operations.
+	// Exec does not support TerminateJVM until originating-JVM signal routing
+	// is verified.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=LogOnly;Deny;TerminateJVM
+	Action string `json:"action,omitempty"`
+	// Files selects restricted path and access combinations.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxItems=64
+	Files []JavaFileRule `json:"files,omitempty"`
+	// DenyNetwork selects network operations for restriction.
+	// +kubebuilder:validation:Optional
+	DenyNetwork bool `json:"denyNetwork,omitempty"`
+	// DenyExec selects process launches for restriction.
+	// +kubebuilder:validation:Optional
+	DenyExec bool `json:"denyExec,omitempty"`
+}
+
+type JavaFileRule struct {
+	// Path is the path selected for restriction.
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
+	// Match selects exact path or path tree.
+	// +kubebuilder:validation:Enum=Exact;Tree
+	Match string `json:"match"`
+	// Access lists restricted access types.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:items:Enum=Read;Write
+	Access []string `json:"access"`
 }
 
 type JavaTargets struct {
 	// +kubebuilder:validation:Optional
 	// Exact executable paths (as seen by the process in /proc/<pid>/exe)
-	// of JVMs the policy applies to. Tetragon enables the HotSpot attach
-	// interface before startup for these executables by setting
-	// JAVA_TOOL_OPTIONS to the required HotSpot flags (replacing its prior value).
+	// of JVMs the policy applies to. NRI supplies the JVMTI startup agent
+	// for configured namespaces without changing the Pod specification.
 	Executables []string `json:"executables,omitempty"`
 	// +kubebuilder:validation:Optional
 	// Every token must occur as a substring of one of the process arguments.
@@ -227,12 +286,82 @@ type JavaMethod struct {
 	// +kubebuilder:validation:Optional
 	// JVM method descriptor selecting a single overload, for example (Ljava/lang/String;)Z.
 	Descriptor string `json:"descriptor,omitempty"`
+	// +kubebuilder:validation:Optional
+	// Input evaluates a bounded argument predicate before this method body.
+	// It is independent of java.trust.lowerTrust operation restrictions.
+	Input *JavaInputRule `json:"input,omitempty"`
 }
 
+// JavaInputRule selects one String or byte[] argument of an exact method
+// overload. Any group may match; every condition within a group must match.
+// OnUnknown is mandatory so unavailable or oversized inputs have an explicit
+// policy outcome. Rules are evaluated by the Tetragon JVMTI agent.
+type JavaInputRule struct {
+	// Zero-based argument index, excluding the receiver.
+	// +kubebuilder:validation:Maximum=15
+	Argument uint8 `json:"argument"`
+	// +kubebuilder:validation:Enum=String;ByteArray
+	Kind string `json:"kind"`
+	// +kubebuilder:validation:Enum=LogOnly;Deny;TerminateJVM
+	Action string `json:"action"`
+	// +kubebuilder:validation:Enum=Ignore;ApplyAction
+	OnUnknown string `json:"onUnknown"`
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=4
+	AnyOf []JavaInputGroup `json:"anyOf"`
+}
+
+type JavaInputGroup struct {
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	AllOf []JavaInputCondition `json:"allOf"`
+}
+
+// JavaInputCondition uses UTF-16 code units for String length and positions,
+// and bytes for ByteArray. Values are currently printable ASCII or hex bytes.
+// Offset is zero-based from the start, or negative from the end.
+type JavaInputCondition struct {
+	// +kubebuilder:validation:Enum=LengthAtLeast;LengthAtMost;LengthEquals;LengthModulo;At;Equals;StartsWith;EndsWith;Contains
+	Operator string `json:"operator"`
+	// +kubebuilder:validation:Optional
+	Number int32 `json:"number,omitempty"`
+	// +kubebuilder:validation:Optional
+	Modulus int32 `json:"modulus,omitempty"`
+	// +kubebuilder:validation:Optional
+	Offset int32 `json:"offset,omitempty"`
+	// +kubebuilder:validation:Optional
+	Value string `json:"value,omitempty"`
+	// +kubebuilder:validation:Optional
+	ValueHex string `json:"valueHex,omitempty"`
+}
+
+// +kubebuilder:validation:XValidation:rule="self.match != 'KnownBad' || (has(self.knownBadSHA256) && size(self.knownBadSHA256) > 0)",message="KnownBad requires knownBadSHA256"
+// +kubebuilder:validation:XValidation:rule="self.match != 'NotKnownGood' || !has(self.knownBadSHA256) || size(self.knownBadSHA256) == 0",message="NotKnownGood cannot specify knownBadSHA256"
 type JavaPatch struct {
-	// Class to replace, in Java dotted form, for example com.example.Handler.
+	// Exact JVM internal class name, for example com/example/Handler.
+	// +kubebuilder:validation:MinLength=1
 	Class string `json:"class"`
-	// Complete replacement class file (base64-encoded in YAML/JSON).
+	// Match selects the digest condition that triggers replacement.
+	// +kubebuilder:validation:Enum=KnownBad;NotKnownGood
+	Match string `json:"match"`
+	// Java feature versions for which this rule applies.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=255
+	JavaFeatureVersions []int32 `json:"javaFeatureVersions"`
+	// Lowercase SHA-256 digests used by Match=KnownBad.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^[0-9a-f]{64}$`
+	KnownBadSHA256 []string `json:"knownBadSHA256,omitempty"`
+	// Lowercase SHA-256 digests of accepted class bytes. The replacement class
+	// file digest must be listed here.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^[0-9a-f]{64}$`
+	KnownGoodSHA256 []string `json:"knownGoodSHA256"`
+	// Complete replacement class file, at most 60 KiB (base64-encoded in YAML/JSON).
 	ClassFile []byte `json:"classFile"`
 }
 

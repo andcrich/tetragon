@@ -142,6 +142,60 @@ func (KprobeAction) EnumDescriptor() ([]byte, []int) {
 	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{0}
 }
 
+// The observation that changed an unverified Java class definition. Consumers
+// merge updates by pid, start_ticks, exec_ktime, loader_id, and generation.
+type JavaClassUpdateKind int32
+
+const (
+	JavaClassUpdateKind_JAVA_CLASS_UPDATE_UNSPECIFIED  JavaClassUpdateKind = 0
+	JavaClassUpdateKind_JAVA_CLASS_UPDATE_DEFINITION   JavaClassUpdateKind = 1
+	JavaClassUpdateKind_JAVA_CLASS_UPDATE_PUBLICATION  JavaClassUpdateKind = 2
+	JavaClassUpdateKind_JAVA_CLASS_UPDATE_SOURCE_CLAIM JavaClassUpdateKind = 3
+)
+
+// Enum value maps for JavaClassUpdateKind.
+var (
+	JavaClassUpdateKind_name = map[int32]string{
+		0: "JAVA_CLASS_UPDATE_UNSPECIFIED",
+		1: "JAVA_CLASS_UPDATE_DEFINITION",
+		2: "JAVA_CLASS_UPDATE_PUBLICATION",
+		3: "JAVA_CLASS_UPDATE_SOURCE_CLAIM",
+	}
+	JavaClassUpdateKind_value = map[string]int32{
+		"JAVA_CLASS_UPDATE_UNSPECIFIED":  0,
+		"JAVA_CLASS_UPDATE_DEFINITION":   1,
+		"JAVA_CLASS_UPDATE_PUBLICATION":  2,
+		"JAVA_CLASS_UPDATE_SOURCE_CLAIM": 3,
+	}
+)
+
+func (x JavaClassUpdateKind) Enum() *JavaClassUpdateKind {
+	p := new(JavaClassUpdateKind)
+	*p = x
+	return p
+}
+
+func (x JavaClassUpdateKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (JavaClassUpdateKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_tetragon_tetragon_proto_enumTypes[1].Descriptor()
+}
+
+func (JavaClassUpdateKind) Type() protoreflect.EnumType {
+	return &file_tetragon_tetragon_proto_enumTypes[1]
+}
+
+func (x JavaClassUpdateKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use JavaClassUpdateKind.Descriptor instead.
+func (JavaClassUpdateKind) EnumDescriptor() ([]byte, []int) {
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{1}
+}
+
 type HealthStatusType int32
 
 const (
@@ -172,11 +226,11 @@ func (x HealthStatusType) String() string {
 }
 
 func (HealthStatusType) Descriptor() protoreflect.EnumDescriptor {
-	return file_tetragon_tetragon_proto_enumTypes[1].Descriptor()
+	return file_tetragon_tetragon_proto_enumTypes[2].Descriptor()
 }
 
 func (HealthStatusType) Type() protoreflect.EnumType {
-	return &file_tetragon_tetragon_proto_enumTypes[1]
+	return &file_tetragon_tetragon_proto_enumTypes[2]
 }
 
 func (x HealthStatusType) Number() protoreflect.EnumNumber {
@@ -185,7 +239,7 @@ func (x HealthStatusType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HealthStatusType.Descriptor instead.
 func (HealthStatusType) EnumDescriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{1}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{2}
 }
 
 type HealthStatusResult int32
@@ -227,11 +281,11 @@ func (x HealthStatusResult) String() string {
 }
 
 func (HealthStatusResult) Descriptor() protoreflect.EnumDescriptor {
-	return file_tetragon_tetragon_proto_enumTypes[2].Descriptor()
+	return file_tetragon_tetragon_proto_enumTypes[3].Descriptor()
 }
 
 func (HealthStatusResult) Type() protoreflect.EnumType {
-	return &file_tetragon_tetragon_proto_enumTypes[2]
+	return &file_tetragon_tetragon_proto_enumTypes[3]
 }
 
 func (x HealthStatusResult) Number() protoreflect.EnumNumber {
@@ -240,7 +294,7 @@ func (x HealthStatusResult) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HealthStatusResult.Descriptor instead.
 func (HealthStatusResult) EnumDescriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{2}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{3}
 }
 
 // Tainted bits to indicate if the kernel was tainted. For further details: https://docs.kernel.org/admin-guide/tainted-kernels.html
@@ -303,11 +357,11 @@ func (x TaintedBitsType) String() string {
 }
 
 func (TaintedBitsType) Descriptor() protoreflect.EnumDescriptor {
-	return file_tetragon_tetragon_proto_enumTypes[3].Descriptor()
+	return file_tetragon_tetragon_proto_enumTypes[4].Descriptor()
 }
 
 func (TaintedBitsType) Type() protoreflect.EnumType {
-	return &file_tetragon_tetragon_proto_enumTypes[3]
+	return &file_tetragon_tetragon_proto_enumTypes[4]
 }
 
 func (x TaintedBitsType) Number() protoreflect.EnumNumber {
@@ -316,7 +370,7 @@ func (x TaintedBitsType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TaintedBitsType.Descriptor instead.
 func (TaintedBitsType) EnumDescriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{3}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{4}
 }
 
 type Image struct {
@@ -433,10 +487,10 @@ type Container struct {
 	Pid *wrapperspb.UInt32Value `protobuf:"bytes,5,opt,name=pid,proto3" json:"pid,omitempty"`
 	// If this is set true, it means that the process might have been originated from
 	// a Kubernetes exec probe. For this field to be true, the following must be true:
-	// 1. The binary field matches the first element of the exec command list for either
-	//    liveness or readiness probe excluding the basename. For example, "/bin/ls"
-	//    and "ls" are considered a match.
-	// 2. The arguments field exactly matches the rest of the exec command list.
+	//  1. The binary field matches the first element of the exec command list for either
+	//     liveness or readiness probe excluding the basename. For example, "/bin/ls"
+	//     and "ls" are considered a match.
+	//  2. The arguments field exactly matches the rest of the exec command list.
 	MaybeExecProbe bool `protobuf:"varint,13,opt,name=maybe_exec_probe,json=maybeExecProbe,proto3" json:"maybe_exec_probe,omitempty"`
 	// The security context of the container
 	SecurityContext *SecurityContext `protobuf:"bytes,14,opt,name=security_context,json=securityContext,proto3" json:"security_context,omitempty"`
@@ -4313,6 +4367,247 @@ func (x *ProcessJava) GetTags() []string {
 	return nil
 }
 
+// ProcessJavaClass reports a JVM class callback and later state updates for
+// inventory-enabled Java policies. A source URL is a JVM claim, never verified
+// backing evidence. This event makes no trust classification or live-class
+// assertion. Repeated identity fields allow consumers to merge the updates
+// even if process enrichment is unavailable.
+type ProcessJavaClass struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	Process                 *Process               `protobuf:"bytes,1,opt,name=process,proto3" json:"process,omitempty"`
+	Pid                     uint32                 `protobuf:"varint,2,opt,name=pid,proto3" json:"pid,omitempty"`
+	StartTicks              uint64                 `protobuf:"varint,3,opt,name=start_ticks,json=startTicks,proto3" json:"start_ticks,omitempty"`
+	ExecKtime               uint64                 `protobuf:"varint,4,opt,name=exec_ktime,json=execKtime,proto3" json:"exec_ktime,omitempty"`
+	LoaderId                uint64                 `protobuf:"varint,5,opt,name=loader_id,json=loaderId,proto3" json:"loader_id,omitempty"`
+	Generation              uint64                 `protobuf:"varint,6,opt,name=generation,proto3" json:"generation,omitempty"`
+	ClassName               string                 `protobuf:"bytes,7,opt,name=class_name,json=className,proto3" json:"class_name,omitempty"` // JVM internal form; empty for unnamed definitions
+	ClassFileMajor          uint32                 `protobuf:"varint,8,opt,name=class_file_major,json=classFileMajor,proto3" json:"class_file_major,omitempty"`
+	ClassFileMinor          uint32                 `protobuf:"varint,9,opt,name=class_file_minor,json=classFileMinor,proto3" json:"class_file_minor,omitempty"`
+	CallbackByteLength      uint32                 `protobuf:"varint,10,opt,name=callback_byte_length,json=callbackByteLength,proto3" json:"callback_byte_length,omitempty"`
+	CallbackSha256          []byte                 `protobuf:"bytes,11,opt,name=callback_sha256,json=callbackSha256,proto3" json:"callback_sha256,omitempty"` // Present only when callback_digest_available
+	CallbackDigestAvailable bool                   `protobuf:"varint,12,opt,name=callback_digest_available,json=callbackDigestAvailable,proto3" json:"callback_digest_available,omitempty"`
+	LoadKind                uint32                 `protobuf:"varint,13,opt,name=load_kind,json=loadKind,proto3" json:"load_kind,omitempty"`
+	UpdateKind              JavaClassUpdateKind    `protobuf:"varint,14,opt,name=update_kind,json=updateKind,proto3,enum=tetragon.JavaClassUpdateKind" json:"update_kind,omitempty"`
+	DefinitionPublished     bool                   `protobuf:"varint,15,opt,name=definition_published,json=definitionPublished,proto3" json:"definition_published,omitempty"` // ClassPrepare witness, not final-byte proof
+	DefiningTid             uint32                 `protobuf:"varint,16,opt,name=defining_tid,json=definingTid,proto3" json:"defining_tid,omitempty"`
+	SourceKind              uint32                 `protobuf:"varint,17,opt,name=source_kind,json=sourceKind,proto3" json:"source_kind,omitempty"` // Zero means no source claim has been observed
+	SourceLoaderKind        uint32                 `protobuf:"varint,18,opt,name=source_loader_kind,json=sourceLoaderKind,proto3" json:"source_loader_kind,omitempty"`
+	SourceUrl               string                 `protobuf:"bytes,19,opt,name=source_url,json=sourceUrl,proto3" json:"source_url,omitempty"` // Unverified JVM ProtectionDomain claim
+	StartupCapture          bool                   `protobuf:"varint,20,opt,name=startup_capture,json=startupCapture,proto3" json:"startup_capture,omitempty"`
+	DroppedDefinitions      uint64                 `protobuf:"varint,21,opt,name=dropped_definitions,json=droppedDefinitions,proto3" json:"dropped_definitions,omitempty"`      // Cumulative loss in this JVM ring
+	DroppedSourceClaims     uint64                 `protobuf:"varint,22,opt,name=dropped_source_claims,json=droppedSourceClaims,proto3" json:"dropped_source_claims,omitempty"` // Cumulative loss in this JVM ring
+	DroppedExportEvents     uint64                 `protobuf:"varint,23,opt,name=dropped_export_events,json=droppedExportEvents,proto3" json:"dropped_export_events,omitempty"` // Cumulative export queue loss for this JVM
+	PolicyName              string                 `protobuf:"bytes,24,opt,name=policy_name,json=policyName,proto3" json:"policy_name,omitempty"`
+	JvmVersion              string                 `protobuf:"bytes,25,opt,name=jvm_version,json=jvmVersion,proto3" json:"jvm_version,omitempty"` // JVM runtime version reported at agent handshake
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *ProcessJavaClass) Reset() {
+	*x = ProcessJavaClass{}
+	mi := &file_tetragon_tetragon_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProcessJavaClass) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProcessJavaClass) ProtoMessage() {}
+
+func (x *ProcessJavaClass) ProtoReflect() protoreflect.Message {
+	mi := &file_tetragon_tetragon_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProcessJavaClass.ProtoReflect.Descriptor instead.
+func (*ProcessJavaClass) Descriptor() ([]byte, []int) {
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *ProcessJavaClass) GetProcess() *Process {
+	if x != nil {
+		return x.Process
+	}
+	return nil
+}
+
+func (x *ProcessJavaClass) GetPid() uint32 {
+	if x != nil {
+		return x.Pid
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetStartTicks() uint64 {
+	if x != nil {
+		return x.StartTicks
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetExecKtime() uint64 {
+	if x != nil {
+		return x.ExecKtime
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetLoaderId() uint64 {
+	if x != nil {
+		return x.LoaderId
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetClassName() string {
+	if x != nil {
+		return x.ClassName
+	}
+	return ""
+}
+
+func (x *ProcessJavaClass) GetClassFileMajor() uint32 {
+	if x != nil {
+		return x.ClassFileMajor
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetClassFileMinor() uint32 {
+	if x != nil {
+		return x.ClassFileMinor
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetCallbackByteLength() uint32 {
+	if x != nil {
+		return x.CallbackByteLength
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetCallbackSha256() []byte {
+	if x != nil {
+		return x.CallbackSha256
+	}
+	return nil
+}
+
+func (x *ProcessJavaClass) GetCallbackDigestAvailable() bool {
+	if x != nil {
+		return x.CallbackDigestAvailable
+	}
+	return false
+}
+
+func (x *ProcessJavaClass) GetLoadKind() uint32 {
+	if x != nil {
+		return x.LoadKind
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetUpdateKind() JavaClassUpdateKind {
+	if x != nil {
+		return x.UpdateKind
+	}
+	return JavaClassUpdateKind_JAVA_CLASS_UPDATE_UNSPECIFIED
+}
+
+func (x *ProcessJavaClass) GetDefinitionPublished() bool {
+	if x != nil {
+		return x.DefinitionPublished
+	}
+	return false
+}
+
+func (x *ProcessJavaClass) GetDefiningTid() uint32 {
+	if x != nil {
+		return x.DefiningTid
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetSourceKind() uint32 {
+	if x != nil {
+		return x.SourceKind
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetSourceLoaderKind() uint32 {
+	if x != nil {
+		return x.SourceLoaderKind
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetSourceUrl() string {
+	if x != nil {
+		return x.SourceUrl
+	}
+	return ""
+}
+
+func (x *ProcessJavaClass) GetStartupCapture() bool {
+	if x != nil {
+		return x.StartupCapture
+	}
+	return false
+}
+
+func (x *ProcessJavaClass) GetDroppedDefinitions() uint64 {
+	if x != nil {
+		return x.DroppedDefinitions
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetDroppedSourceClaims() uint64 {
+	if x != nil {
+		return x.DroppedSourceClaims
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetDroppedExportEvents() uint64 {
+	if x != nil {
+		return x.DroppedExportEvents
+	}
+	return 0
+}
+
+func (x *ProcessJavaClass) GetPolicyName() string {
+	if x != nil {
+		return x.PolicyName
+	}
+	return ""
+}
+
+func (x *ProcessJavaClass) GetJvmVersion() string {
+	if x != nil {
+		return x.JvmVersion
+	}
+	return ""
+}
+
 type ProcessLsm struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Process *Process               `protobuf:"bytes,1,opt,name=process,proto3" json:"process,omitempty"`
@@ -4339,7 +4634,7 @@ type ProcessLsm struct {
 
 func (x *ProcessLsm) Reset() {
 	*x = ProcessLsm{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[41]
+	mi := &file_tetragon_tetragon_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4351,7 +4646,7 @@ func (x *ProcessLsm) String() string {
 func (*ProcessLsm) ProtoMessage() {}
 
 func (x *ProcessLsm) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[41]
+	mi := &file_tetragon_tetragon_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4364,7 +4659,7 @@ func (x *ProcessLsm) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessLsm.ProtoReflect.Descriptor instead.
 func (*ProcessLsm) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{41}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ProcessLsm) GetProcess() *Process {
@@ -4452,7 +4747,7 @@ type KernelModule struct {
 
 func (x *KernelModule) Reset() {
 	*x = KernelModule{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[42]
+	mi := &file_tetragon_tetragon_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4464,7 +4759,7 @@ func (x *KernelModule) String() string {
 func (*KernelModule) ProtoMessage() {}
 
 func (x *KernelModule) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[42]
+	mi := &file_tetragon_tetragon_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4477,7 +4772,7 @@ func (x *KernelModule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KernelModule.ProtoReflect.Descriptor instead.
 func (*KernelModule) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{42}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *KernelModule) GetName() string {
@@ -4513,7 +4808,7 @@ type Test struct {
 
 func (x *Test) Reset() {
 	*x = Test{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[43]
+	mi := &file_tetragon_tetragon_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4525,7 +4820,7 @@ func (x *Test) String() string {
 func (*Test) ProtoMessage() {}
 
 func (x *Test) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[43]
+	mi := &file_tetragon_tetragon_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4538,7 +4833,7 @@ func (x *Test) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Test.ProtoReflect.Descriptor instead.
 func (*Test) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{43}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *Test) GetArg0() uint64 {
@@ -4578,7 +4873,7 @@ type GetHealthStatusRequest struct {
 
 func (x *GetHealthStatusRequest) Reset() {
 	*x = GetHealthStatusRequest{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[44]
+	mi := &file_tetragon_tetragon_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4590,7 +4885,7 @@ func (x *GetHealthStatusRequest) String() string {
 func (*GetHealthStatusRequest) ProtoMessage() {}
 
 func (x *GetHealthStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[44]
+	mi := &file_tetragon_tetragon_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4603,7 +4898,7 @@ func (x *GetHealthStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHealthStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetHealthStatusRequest) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{44}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GetHealthStatusRequest) GetEventSet() []HealthStatusType {
@@ -4624,7 +4919,7 @@ type HealthStatus struct {
 
 func (x *HealthStatus) Reset() {
 	*x = HealthStatus{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[45]
+	mi := &file_tetragon_tetragon_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4636,7 +4931,7 @@ func (x *HealthStatus) String() string {
 func (*HealthStatus) ProtoMessage() {}
 
 func (x *HealthStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[45]
+	mi := &file_tetragon_tetragon_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4649,7 +4944,7 @@ func (x *HealthStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthStatus.ProtoReflect.Descriptor instead.
 func (*HealthStatus) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{45}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *HealthStatus) GetEvent() HealthStatusType {
@@ -4682,7 +4977,7 @@ type GetHealthStatusResponse struct {
 
 func (x *GetHealthStatusResponse) Reset() {
 	*x = GetHealthStatusResponse{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[46]
+	mi := &file_tetragon_tetragon_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4694,7 +4989,7 @@ func (x *GetHealthStatusResponse) String() string {
 func (*GetHealthStatusResponse) ProtoMessage() {}
 
 func (x *GetHealthStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[46]
+	mi := &file_tetragon_tetragon_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4707,7 +5002,7 @@ func (x *GetHealthStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHealthStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetHealthStatusResponse) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{46}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *GetHealthStatusResponse) GetHealthStatus() []*HealthStatus {
@@ -4736,7 +5031,7 @@ type ProcessLoader struct {
 
 func (x *ProcessLoader) Reset() {
 	*x = ProcessLoader{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[47]
+	mi := &file_tetragon_tetragon_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4748,7 +5043,7 @@ func (x *ProcessLoader) String() string {
 func (*ProcessLoader) ProtoMessage() {}
 
 func (x *ProcessLoader) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[47]
+	mi := &file_tetragon_tetragon_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4761,7 +5056,7 @@ func (x *ProcessLoader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessLoader.ProtoReflect.Descriptor instead.
 func (*ProcessLoader) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{47}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ProcessLoader) GetProcess() *Process {
@@ -4812,7 +5107,7 @@ type RuntimeHookRequest struct {
 
 func (x *RuntimeHookRequest) Reset() {
 	*x = RuntimeHookRequest{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[48]
+	mi := &file_tetragon_tetragon_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4824,7 +5119,7 @@ func (x *RuntimeHookRequest) String() string {
 func (*RuntimeHookRequest) ProtoMessage() {}
 
 func (x *RuntimeHookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[48]
+	mi := &file_tetragon_tetragon_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4837,7 +5132,7 @@ func (x *RuntimeHookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeHookRequest.ProtoReflect.Descriptor instead.
 func (*RuntimeHookRequest) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{48}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *RuntimeHookRequest) GetEvent() isRuntimeHookRequest_Event {
@@ -4874,7 +5169,7 @@ type RuntimeHookResponse struct {
 
 func (x *RuntimeHookResponse) Reset() {
 	*x = RuntimeHookResponse{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[49]
+	mi := &file_tetragon_tetragon_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4886,7 +5181,7 @@ func (x *RuntimeHookResponse) String() string {
 func (*RuntimeHookResponse) ProtoMessage() {}
 
 func (x *RuntimeHookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[49]
+	mi := &file_tetragon_tetragon_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4899,7 +5194,7 @@ func (x *RuntimeHookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeHookResponse.ProtoReflect.Descriptor instead.
 func (*RuntimeHookResponse) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{49}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{50}
 }
 
 type Mount struct {
@@ -4918,7 +5213,7 @@ type Mount struct {
 
 func (x *Mount) Reset() {
 	*x = Mount{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[50]
+	mi := &file_tetragon_tetragon_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4930,7 +5225,7 @@ func (x *Mount) String() string {
 func (*Mount) ProtoMessage() {}
 
 func (x *Mount) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[50]
+	mi := &file_tetragon_tetragon_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4943,7 +5238,7 @@ func (x *Mount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Mount.ProtoReflect.Descriptor instead.
 func (*Mount) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{50}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *Mount) GetDestination() string {
@@ -5013,7 +5308,7 @@ type CreateContainer struct {
 
 func (x *CreateContainer) Reset() {
 	*x = CreateContainer{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[51]
+	mi := &file_tetragon_tetragon_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5025,7 +5320,7 @@ func (x *CreateContainer) String() string {
 func (*CreateContainer) ProtoMessage() {}
 
 func (x *CreateContainer) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[51]
+	mi := &file_tetragon_tetragon_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5038,7 +5333,7 @@ func (x *CreateContainer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateContainer.ProtoReflect.Descriptor instead.
 func (*CreateContainer) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{51}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *CreateContainer) GetCgroupsPath() string {
@@ -5127,7 +5422,7 @@ type StackTraceEntry struct {
 
 func (x *StackTraceEntry) Reset() {
 	*x = StackTraceEntry{}
-	mi := &file_tetragon_tetragon_proto_msgTypes[52]
+	mi := &file_tetragon_tetragon_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5139,7 +5434,7 @@ func (x *StackTraceEntry) String() string {
 func (*StackTraceEntry) ProtoMessage() {}
 
 func (x *StackTraceEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_tetragon_tetragon_proto_msgTypes[52]
+	mi := &file_tetragon_tetragon_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5152,7 +5447,7 @@ func (x *StackTraceEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StackTraceEntry.ProtoReflect.Descriptor instead.
 func (*StackTraceEntry) Descriptor() ([]byte, []int) {
-	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{52}
+	return file_tetragon_tetragon_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *StackTraceEntry) GetAddress() uint64 {
@@ -5856,7 +6151,71 @@ var file_tetragon_tetragon_proto_rawDesc = []byte{
 	0x0a, 0x70, 0x6f, 0x6c, 0x69, 0x63, 0x79, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x18, 0x0a, 0x07, 0x6d,
 	0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x18, 0x09, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x65,
 	0x73, 0x73, 0x61, 0x67, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x74, 0x61, 0x67, 0x73, 0x18, 0x0a, 0x20,
-	0x03, 0x28, 0x09, 0x52, 0x04, 0x74, 0x61, 0x67, 0x73, 0x22, 0x82, 0x03, 0x0a, 0x0a, 0x50, 0x72,
+	0x03, 0x28, 0x09, 0x52, 0x04, 0x74, 0x61, 0x67, 0x73, 0x22, 0xfd, 0x07, 0x0a, 0x10, 0x50, 0x72,
+	0x6f, 0x63, 0x65, 0x73, 0x73, 0x4a, 0x61, 0x76, 0x61, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x12, 0x2b,
+	0x0a, 0x07, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32,
+	0x11, 0x2e, 0x74, 0x65, 0x74, 0x72, 0x61, 0x67, 0x6f, 0x6e, 0x2e, 0x50, 0x72, 0x6f, 0x63, 0x65,
+	0x73, 0x73, 0x52, 0x07, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x12, 0x10, 0x0a, 0x03, 0x70,
+	0x69, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x03, 0x70, 0x69, 0x64, 0x12, 0x1f, 0x0a,
+	0x0b, 0x73, 0x74, 0x61, 0x72, 0x74, 0x5f, 0x74, 0x69, 0x63, 0x6b, 0x73, 0x18, 0x03, 0x20, 0x01,
+	0x28, 0x04, 0x52, 0x0a, 0x73, 0x74, 0x61, 0x72, 0x74, 0x54, 0x69, 0x63, 0x6b, 0x73, 0x12, 0x1d,
+	0x0a, 0x0a, 0x65, 0x78, 0x65, 0x63, 0x5f, 0x6b, 0x74, 0x69, 0x6d, 0x65, 0x18, 0x04, 0x20, 0x01,
+	0x28, 0x04, 0x52, 0x09, 0x65, 0x78, 0x65, 0x63, 0x4b, 0x74, 0x69, 0x6d, 0x65, 0x12, 0x1b, 0x0a,
+	0x09, 0x6c, 0x6f, 0x61, 0x64, 0x65, 0x72, 0x5f, 0x69, 0x64, 0x18, 0x05, 0x20, 0x01, 0x28, 0x04,
+	0x52, 0x08, 0x6c, 0x6f, 0x61, 0x64, 0x65, 0x72, 0x49, 0x64, 0x12, 0x1e, 0x0a, 0x0a, 0x67, 0x65,
+	0x6e, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x06, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a,
+	0x67, 0x65, 0x6e, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1d, 0x0a, 0x0a, 0x63, 0x6c,
+	0x61, 0x73, 0x73, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09,
+	0x63, 0x6c, 0x61, 0x73, 0x73, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x28, 0x0a, 0x10, 0x63, 0x6c, 0x61,
+	0x73, 0x73, 0x5f, 0x66, 0x69, 0x6c, 0x65, 0x5f, 0x6d, 0x61, 0x6a, 0x6f, 0x72, 0x18, 0x08, 0x20,
+	0x01, 0x28, 0x0d, 0x52, 0x0e, 0x63, 0x6c, 0x61, 0x73, 0x73, 0x46, 0x69, 0x6c, 0x65, 0x4d, 0x61,
+	0x6a, 0x6f, 0x72, 0x12, 0x28, 0x0a, 0x10, 0x63, 0x6c, 0x61, 0x73, 0x73, 0x5f, 0x66, 0x69, 0x6c,
+	0x65, 0x5f, 0x6d, 0x69, 0x6e, 0x6f, 0x72, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x0e, 0x63,
+	0x6c, 0x61, 0x73, 0x73, 0x46, 0x69, 0x6c, 0x65, 0x4d, 0x69, 0x6e, 0x6f, 0x72, 0x12, 0x30, 0x0a,
+	0x14, 0x63, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x5f, 0x6c,
+	0x65, 0x6e, 0x67, 0x74, 0x68, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x12, 0x63, 0x61, 0x6c,
+	0x6c, 0x62, 0x61, 0x63, 0x6b, 0x42, 0x79, 0x74, 0x65, 0x4c, 0x65, 0x6e, 0x67, 0x74, 0x68, 0x12,
+	0x27, 0x0a, 0x0f, 0x63, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x5f, 0x73, 0x68, 0x61, 0x32,
+	0x35, 0x36, 0x18, 0x0b, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x0e, 0x63, 0x61, 0x6c, 0x6c, 0x62, 0x61,
+	0x63, 0x6b, 0x53, 0x68, 0x61, 0x32, 0x35, 0x36, 0x12, 0x3a, 0x0a, 0x19, 0x63, 0x61, 0x6c, 0x6c,
+	0x62, 0x61, 0x63, 0x6b, 0x5f, 0x64, 0x69, 0x67, 0x65, 0x73, 0x74, 0x5f, 0x61, 0x76, 0x61, 0x69,
+	0x6c, 0x61, 0x62, 0x6c, 0x65, 0x18, 0x0c, 0x20, 0x01, 0x28, 0x08, 0x52, 0x17, 0x63, 0x61, 0x6c,
+	0x6c, 0x62, 0x61, 0x63, 0x6b, 0x44, 0x69, 0x67, 0x65, 0x73, 0x74, 0x41, 0x76, 0x61, 0x69, 0x6c,
+	0x61, 0x62, 0x6c, 0x65, 0x12, 0x1b, 0x0a, 0x09, 0x6c, 0x6f, 0x61, 0x64, 0x5f, 0x6b, 0x69, 0x6e,
+	0x64, 0x18, 0x0d, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x08, 0x6c, 0x6f, 0x61, 0x64, 0x4b, 0x69, 0x6e,
+	0x64, 0x12, 0x3e, 0x0a, 0x0b, 0x75, 0x70, 0x64, 0x61, 0x74, 0x65, 0x5f, 0x6b, 0x69, 0x6e, 0x64,
+	0x18, 0x0e, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x1d, 0x2e, 0x74, 0x65, 0x74, 0x72, 0x61, 0x67, 0x6f,
+	0x6e, 0x2e, 0x4a, 0x61, 0x76, 0x61, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x55, 0x70, 0x64, 0x61, 0x74,
+	0x65, 0x4b, 0x69, 0x6e, 0x64, 0x52, 0x0a, 0x75, 0x70, 0x64, 0x61, 0x74, 0x65, 0x4b, 0x69, 0x6e,
+	0x64, 0x12, 0x31, 0x0a, 0x14, 0x64, 0x65, 0x66, 0x69, 0x6e, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x5f,
+	0x70, 0x75, 0x62, 0x6c, 0x69, 0x73, 0x68, 0x65, 0x64, 0x18, 0x0f, 0x20, 0x01, 0x28, 0x08, 0x52,
+	0x13, 0x64, 0x65, 0x66, 0x69, 0x6e, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x50, 0x75, 0x62, 0x6c, 0x69,
+	0x73, 0x68, 0x65, 0x64, 0x12, 0x21, 0x0a, 0x0c, 0x64, 0x65, 0x66, 0x69, 0x6e, 0x69, 0x6e, 0x67,
+	0x5f, 0x74, 0x69, 0x64, 0x18, 0x10, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x0b, 0x64, 0x65, 0x66, 0x69,
+	0x6e, 0x69, 0x6e, 0x67, 0x54, 0x69, 0x64, 0x12, 0x1f, 0x0a, 0x0b, 0x73, 0x6f, 0x75, 0x72, 0x63,
+	0x65, 0x5f, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x11, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x0a, 0x73, 0x6f,
+	0x75, 0x72, 0x63, 0x65, 0x4b, 0x69, 0x6e, 0x64, 0x12, 0x2c, 0x0a, 0x12, 0x73, 0x6f, 0x75, 0x72,
+	0x63, 0x65, 0x5f, 0x6c, 0x6f, 0x61, 0x64, 0x65, 0x72, 0x5f, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x12,
+	0x20, 0x01, 0x28, 0x0d, 0x52, 0x10, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x4c, 0x6f, 0x61, 0x64,
+	0x65, 0x72, 0x4b, 0x69, 0x6e, 0x64, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65,
+	0x5f, 0x75, 0x72, 0x6c, 0x18, 0x13, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x73, 0x6f, 0x75, 0x72,
+	0x63, 0x65, 0x55, 0x72, 0x6c, 0x12, 0x27, 0x0a, 0x0f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x75, 0x70,
+	0x5f, 0x63, 0x61, 0x70, 0x74, 0x75, 0x72, 0x65, 0x18, 0x14, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0e,
+	0x73, 0x74, 0x61, 0x72, 0x74, 0x75, 0x70, 0x43, 0x61, 0x70, 0x74, 0x75, 0x72, 0x65, 0x12, 0x2f,
+	0x0a, 0x13, 0x64, 0x72, 0x6f, 0x70, 0x70, 0x65, 0x64, 0x5f, 0x64, 0x65, 0x66, 0x69, 0x6e, 0x69,
+	0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x15, 0x20, 0x01, 0x28, 0x04, 0x52, 0x12, 0x64, 0x72, 0x6f,
+	0x70, 0x70, 0x65, 0x64, 0x44, 0x65, 0x66, 0x69, 0x6e, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12,
+	0x32, 0x0a, 0x15, 0x64, 0x72, 0x6f, 0x70, 0x70, 0x65, 0x64, 0x5f, 0x73, 0x6f, 0x75, 0x72, 0x63,
+	0x65, 0x5f, 0x63, 0x6c, 0x61, 0x69, 0x6d, 0x73, 0x18, 0x16, 0x20, 0x01, 0x28, 0x04, 0x52, 0x13,
+	0x64, 0x72, 0x6f, 0x70, 0x70, 0x65, 0x64, 0x53, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x43, 0x6c, 0x61,
+	0x69, 0x6d, 0x73, 0x12, 0x32, 0x0a, 0x15, 0x64, 0x72, 0x6f, 0x70, 0x70, 0x65, 0x64, 0x5f, 0x65,
+	0x78, 0x70, 0x6f, 0x72, 0x74, 0x5f, 0x65, 0x76, 0x65, 0x6e, 0x74, 0x73, 0x18, 0x17, 0x20, 0x01,
+	0x28, 0x04, 0x52, 0x13, 0x64, 0x72, 0x6f, 0x70, 0x70, 0x65, 0x64, 0x45, 0x78, 0x70, 0x6f, 0x72,
+	0x74, 0x45, 0x76, 0x65, 0x6e, 0x74, 0x73, 0x12, 0x1f, 0x0a, 0x0b, 0x70, 0x6f, 0x6c, 0x69, 0x63,
+	0x79, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x18, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x70, 0x6f,
+	0x6c, 0x69, 0x63, 0x79, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x6a, 0x76, 0x6d, 0x5f,
+	0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x18, 0x19, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6a,
+	0x76, 0x6d, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x22, 0x82, 0x03, 0x0a, 0x0a, 0x50, 0x72,
 	0x6f, 0x63, 0x65, 0x73, 0x73, 0x4c, 0x73, 0x6d, 0x12, 0x2b, 0x0a, 0x07, 0x70, 0x72, 0x6f, 0x63,
 	0x65, 0x73, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x11, 0x2e, 0x74, 0x65, 0x74, 0x72,
 	0x61, 0x67, 0x6f, 0x6e, 0x2e, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x52, 0x07, 0x70, 0x72,
@@ -6012,42 +6371,52 @@ var file_tetragon_tetragon_proto_rawDesc = []byte{
 	0x4f, 0x42, 0x45, 0x5f, 0x41, 0x43, 0x54, 0x49, 0x4f, 0x4e, 0x5f, 0x53, 0x45, 0x54, 0x10, 0x0f,
 	0x12, 0x1e, 0x0a, 0x1a, 0x4b, 0x50, 0x52, 0x4f, 0x42, 0x45, 0x5f, 0x41, 0x43, 0x54, 0x49, 0x4f,
 	0x4e, 0x5f, 0x55, 0x50, 0x44, 0x41, 0x54, 0x45, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x45, 0x10, 0x10,
-	0x2a, 0x4f, 0x0a, 0x10, 0x48, 0x65, 0x61, 0x6c, 0x74, 0x68, 0x53, 0x74, 0x61, 0x74, 0x75, 0x73,
-	0x54, 0x79, 0x70, 0x65, 0x12, 0x1c, 0x0a, 0x18, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53,
-	0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x54, 0x59, 0x50, 0x45, 0x5f, 0x55, 0x4e, 0x44, 0x45, 0x46,
-	0x10, 0x00, 0x12, 0x1d, 0x0a, 0x19, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53, 0x54, 0x41,
-	0x54, 0x55, 0x53, 0x5f, 0x54, 0x59, 0x50, 0x45, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x10,
-	0x01, 0x2a, 0x9c, 0x01, 0x0a, 0x12, 0x48, 0x65, 0x61, 0x6c, 0x74, 0x68, 0x53, 0x74, 0x61, 0x74,
-	0x75, 0x73, 0x52, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x12, 0x17, 0x0a, 0x13, 0x48, 0x45, 0x41, 0x4c,
-	0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x55, 0x4e, 0x44, 0x45, 0x46, 0x10,
-	0x00, 0x12, 0x19, 0x0a, 0x15, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54,
-	0x55, 0x53, 0x5f, 0x52, 0x55, 0x4e, 0x4e, 0x49, 0x4e, 0x47, 0x10, 0x01, 0x12, 0x19, 0x0a, 0x15,
-	0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x53, 0x54,
-	0x4f, 0x50, 0x50, 0x45, 0x44, 0x10, 0x02, 0x12, 0x17, 0x0a, 0x13, 0x48, 0x45, 0x41, 0x4c, 0x54,
-	0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x45, 0x52, 0x52, 0x4f, 0x52, 0x10, 0x03,
-	0x12, 0x1e, 0x0a, 0x1a, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55,
-	0x53, 0x5f, 0x49, 0x4e, 0x49, 0x54, 0x49, 0x41, 0x4c, 0x49, 0x5a, 0x49, 0x4e, 0x47, 0x10, 0x04,
-	0x2a, 0x8d, 0x02, 0x0a, 0x0f, 0x54, 0x61, 0x69, 0x6e, 0x74, 0x65, 0x64, 0x42, 0x69, 0x74, 0x73,
-	0x54, 0x79, 0x70, 0x65, 0x12, 0x0f, 0x0a, 0x0b, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x55, 0x4e,
-	0x53, 0x45, 0x54, 0x10, 0x00, 0x12, 0x1c, 0x0a, 0x18, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x50,
-	0x52, 0x4f, 0x50, 0x52, 0x49, 0x45, 0x54, 0x41, 0x52, 0x59, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c,
-	0x45, 0x10, 0x01, 0x12, 0x17, 0x0a, 0x13, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x46, 0x4f, 0x52,
-	0x43, 0x45, 0x44, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x02, 0x12, 0x1e, 0x0a, 0x1a,
-	0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x46, 0x4f, 0x52, 0x43, 0x45, 0x44, 0x5f, 0x55, 0x4e, 0x4c,
-	0x4f, 0x41, 0x44, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x04, 0x12, 0x18, 0x0a, 0x13,
-	0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x53, 0x54, 0x41, 0x47, 0x45, 0x44, 0x5f, 0x4d, 0x4f, 0x44,
-	0x55, 0x4c, 0x45, 0x10, 0x80, 0x08, 0x12, 0x1d, 0x0a, 0x18, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f,
-	0x4f, 0x55, 0x54, 0x5f, 0x4f, 0x46, 0x5f, 0x54, 0x52, 0x45, 0x45, 0x5f, 0x4d, 0x4f, 0x44, 0x55,
-	0x4c, 0x45, 0x10, 0x80, 0x20, 0x12, 0x1a, 0x0a, 0x15, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x55,
-	0x4e, 0x53, 0x49, 0x47, 0x4e, 0x45, 0x44, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x80,
-	0x40, 0x12, 0x24, 0x0a, 0x1e, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x4b, 0x45, 0x52, 0x4e, 0x45,
-	0x4c, 0x5f, 0x4c, 0x49, 0x56, 0x45, 0x5f, 0x50, 0x41, 0x54, 0x43, 0x48, 0x5f, 0x4d, 0x4f, 0x44,
-	0x55, 0x4c, 0x45, 0x10, 0x80, 0x80, 0x02, 0x12, 0x17, 0x0a, 0x11, 0x54, 0x41, 0x49, 0x4e, 0x54,
-	0x5f, 0x54, 0x45, 0x53, 0x54, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x80, 0x80, 0x10,
-	0x42, 0x2c, 0x5a, 0x2a, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x63,
-	0x69, 0x6c, 0x69, 0x75, 0x6d, 0x2f, 0x74, 0x65, 0x74, 0x72, 0x61, 0x67, 0x6f, 0x6e, 0x2f, 0x61,
-	0x70, 0x69, 0x2f, 0x76, 0x31, 0x2f, 0x74, 0x65, 0x74, 0x72, 0x61, 0x67, 0x6f, 0x6e, 0x62, 0x06,
-	0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
+	0x2a, 0xa1, 0x01, 0x0a, 0x13, 0x4a, 0x61, 0x76, 0x61, 0x43, 0x6c, 0x61, 0x73, 0x73, 0x55, 0x70,
+	0x64, 0x61, 0x74, 0x65, 0x4b, 0x69, 0x6e, 0x64, 0x12, 0x21, 0x0a, 0x1d, 0x4a, 0x41, 0x56, 0x41,
+	0x5f, 0x43, 0x4c, 0x41, 0x53, 0x53, 0x5f, 0x55, 0x50, 0x44, 0x41, 0x54, 0x45, 0x5f, 0x55, 0x4e,
+	0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x20, 0x0a, 0x1c, 0x4a,
+	0x41, 0x56, 0x41, 0x5f, 0x43, 0x4c, 0x41, 0x53, 0x53, 0x5f, 0x55, 0x50, 0x44, 0x41, 0x54, 0x45,
+	0x5f, 0x44, 0x45, 0x46, 0x49, 0x4e, 0x49, 0x54, 0x49, 0x4f, 0x4e, 0x10, 0x01, 0x12, 0x21, 0x0a,
+	0x1d, 0x4a, 0x41, 0x56, 0x41, 0x5f, 0x43, 0x4c, 0x41, 0x53, 0x53, 0x5f, 0x55, 0x50, 0x44, 0x41,
+	0x54, 0x45, 0x5f, 0x50, 0x55, 0x42, 0x4c, 0x49, 0x43, 0x41, 0x54, 0x49, 0x4f, 0x4e, 0x10, 0x02,
+	0x12, 0x22, 0x0a, 0x1e, 0x4a, 0x41, 0x56, 0x41, 0x5f, 0x43, 0x4c, 0x41, 0x53, 0x53, 0x5f, 0x55,
+	0x50, 0x44, 0x41, 0x54, 0x45, 0x5f, 0x53, 0x4f, 0x55, 0x52, 0x43, 0x45, 0x5f, 0x43, 0x4c, 0x41,
+	0x49, 0x4d, 0x10, 0x03, 0x2a, 0x4f, 0x0a, 0x10, 0x48, 0x65, 0x61, 0x6c, 0x74, 0x68, 0x53, 0x74,
+	0x61, 0x74, 0x75, 0x73, 0x54, 0x79, 0x70, 0x65, 0x12, 0x1c, 0x0a, 0x18, 0x48, 0x45, 0x41, 0x4c,
+	0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x54, 0x59, 0x50, 0x45, 0x5f, 0x55,
+	0x4e, 0x44, 0x45, 0x46, 0x10, 0x00, 0x12, 0x1d, 0x0a, 0x19, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48,
+	0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x54, 0x59, 0x50, 0x45, 0x5f, 0x53, 0x54, 0x41,
+	0x54, 0x55, 0x53, 0x10, 0x01, 0x2a, 0x9c, 0x01, 0x0a, 0x12, 0x48, 0x65, 0x61, 0x6c, 0x74, 0x68,
+	0x53, 0x74, 0x61, 0x74, 0x75, 0x73, 0x52, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x12, 0x17, 0x0a, 0x13,
+	0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x55, 0x4e,
+	0x44, 0x45, 0x46, 0x10, 0x00, 0x12, 0x19, 0x0a, 0x15, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f,
+	0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x52, 0x55, 0x4e, 0x4e, 0x49, 0x4e, 0x47, 0x10, 0x01,
+	0x12, 0x19, 0x0a, 0x15, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55,
+	0x53, 0x5f, 0x53, 0x54, 0x4f, 0x50, 0x50, 0x45, 0x44, 0x10, 0x02, 0x12, 0x17, 0x0a, 0x13, 0x48,
+	0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x45, 0x52, 0x52,
+	0x4f, 0x52, 0x10, 0x03, 0x12, 0x1e, 0x0a, 0x1a, 0x48, 0x45, 0x41, 0x4c, 0x54, 0x48, 0x5f, 0x53,
+	0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x49, 0x4e, 0x49, 0x54, 0x49, 0x41, 0x4c, 0x49, 0x5a, 0x49,
+	0x4e, 0x47, 0x10, 0x04, 0x2a, 0x8d, 0x02, 0x0a, 0x0f, 0x54, 0x61, 0x69, 0x6e, 0x74, 0x65, 0x64,
+	0x42, 0x69, 0x74, 0x73, 0x54, 0x79, 0x70, 0x65, 0x12, 0x0f, 0x0a, 0x0b, 0x54, 0x41, 0x49, 0x4e,
+	0x54, 0x5f, 0x55, 0x4e, 0x53, 0x45, 0x54, 0x10, 0x00, 0x12, 0x1c, 0x0a, 0x18, 0x54, 0x41, 0x49,
+	0x4e, 0x54, 0x5f, 0x50, 0x52, 0x4f, 0x50, 0x52, 0x49, 0x45, 0x54, 0x41, 0x52, 0x59, 0x5f, 0x4d,
+	0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x01, 0x12, 0x17, 0x0a, 0x13, 0x54, 0x41, 0x49, 0x4e, 0x54,
+	0x5f, 0x46, 0x4f, 0x52, 0x43, 0x45, 0x44, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x02,
+	0x12, 0x1e, 0x0a, 0x1a, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x46, 0x4f, 0x52, 0x43, 0x45, 0x44,
+	0x5f, 0x55, 0x4e, 0x4c, 0x4f, 0x41, 0x44, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x04,
+	0x12, 0x18, 0x0a, 0x13, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x53, 0x54, 0x41, 0x47, 0x45, 0x44,
+	0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x80, 0x08, 0x12, 0x1d, 0x0a, 0x18, 0x54, 0x41,
+	0x49, 0x4e, 0x54, 0x5f, 0x4f, 0x55, 0x54, 0x5f, 0x4f, 0x46, 0x5f, 0x54, 0x52, 0x45, 0x45, 0x5f,
+	0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x80, 0x20, 0x12, 0x1a, 0x0a, 0x15, 0x54, 0x41, 0x49,
+	0x4e, 0x54, 0x5f, 0x55, 0x4e, 0x53, 0x49, 0x47, 0x4e, 0x45, 0x44, 0x5f, 0x4d, 0x4f, 0x44, 0x55,
+	0x4c, 0x45, 0x10, 0x80, 0x40, 0x12, 0x24, 0x0a, 0x1e, 0x54, 0x41, 0x49, 0x4e, 0x54, 0x5f, 0x4b,
+	0x45, 0x52, 0x4e, 0x45, 0x4c, 0x5f, 0x4c, 0x49, 0x56, 0x45, 0x5f, 0x50, 0x41, 0x54, 0x43, 0x48,
+	0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45, 0x10, 0x80, 0x80, 0x02, 0x12, 0x17, 0x0a, 0x11, 0x54,
+	0x41, 0x49, 0x4e, 0x54, 0x5f, 0x54, 0x45, 0x53, 0x54, 0x5f, 0x4d, 0x4f, 0x44, 0x55, 0x4c, 0x45,
+	0x10, 0x80, 0x80, 0x10, 0x42, 0x2c, 0x5a, 0x2a, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63,
+	0x6f, 0x6d, 0x2f, 0x63, 0x69, 0x6c, 0x69, 0x75, 0x6d, 0x2f, 0x74, 0x65, 0x74, 0x72, 0x61, 0x67,
+	0x6f, 0x6e, 0x2f, 0x61, 0x70, 0x69, 0x2f, 0x76, 0x31, 0x2f, 0x74, 0x65, 0x74, 0x72, 0x61, 0x67,
+	0x6f, 0x6e, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -6062,222 +6431,226 @@ func file_tetragon_tetragon_proto_rawDescGZIP() []byte {
 	return file_tetragon_tetragon_proto_rawDescData
 }
 
-var file_tetragon_tetragon_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_tetragon_tetragon_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
+var file_tetragon_tetragon_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_tetragon_tetragon_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
 var file_tetragon_tetragon_proto_goTypes = []any{
 	(KprobeAction)(0),               // 0: tetragon.KprobeAction
-	(HealthStatusType)(0),           // 1: tetragon.HealthStatusType
-	(HealthStatusResult)(0),         // 2: tetragon.HealthStatusResult
-	(TaintedBitsType)(0),            // 3: tetragon.TaintedBitsType
-	(*Image)(nil),                   // 4: tetragon.Image
-	(*SecurityContext)(nil),         // 5: tetragon.SecurityContext
-	(*Container)(nil),               // 6: tetragon.Container
-	(*Pod)(nil),                     // 7: tetragon.Pod
-	(*Capabilities)(nil),            // 8: tetragon.Capabilities
-	(*Namespace)(nil),               // 9: tetragon.Namespace
-	(*Namespaces)(nil),              // 10: tetragon.Namespaces
-	(*UserNamespace)(nil),           // 11: tetragon.UserNamespace
-	(*ProcessCredentials)(nil),      // 12: tetragon.ProcessCredentials
-	(*InodeProperties)(nil),         // 13: tetragon.InodeProperties
-	(*FileProperties)(nil),          // 14: tetragon.FileProperties
-	(*BinaryProperties)(nil),        // 15: tetragon.BinaryProperties
-	(*UserRecord)(nil),              // 16: tetragon.UserRecord
-	(*EnvVar)(nil),                  // 17: tetragon.EnvVar
-	(*Process)(nil),                 // 18: tetragon.Process
-	(*ProcessExec)(nil),             // 19: tetragon.ProcessExec
-	(*ProcessExit)(nil),             // 20: tetragon.ProcessExit
-	(*KprobeSock)(nil),              // 21: tetragon.KprobeSock
-	(*KprobeSkb)(nil),               // 22: tetragon.KprobeSkb
-	(*KprobeSockaddr)(nil),          // 23: tetragon.KprobeSockaddr
-	(*KprobeSockaddrUn)(nil),        // 24: tetragon.KprobeSockaddrUn
-	(*KprobeNetDev)(nil),            // 25: tetragon.KprobeNetDev
-	(*KprobePath)(nil),              // 26: tetragon.KprobePath
-	(*KprobeFile)(nil),              // 27: tetragon.KprobeFile
-	(*KprobeTruncatedBytes)(nil),    // 28: tetragon.KprobeTruncatedBytes
-	(*KprobeCred)(nil),              // 29: tetragon.KprobeCred
-	(*KprobeLinuxBinprm)(nil),       // 30: tetragon.KprobeLinuxBinprm
-	(*KprobeCapability)(nil),        // 31: tetragon.KprobeCapability
-	(*KprobeUserNamespace)(nil),     // 32: tetragon.KprobeUserNamespace
-	(*KprobeBpfAttr)(nil),           // 33: tetragon.KprobeBpfAttr
-	(*KprobeBpfProg)(nil),           // 34: tetragon.KprobeBpfProg
-	(*KprobePerfEvent)(nil),         // 35: tetragon.KprobePerfEvent
-	(*KprobeBpfMap)(nil),            // 36: tetragon.KprobeBpfMap
-	(*KprobeError)(nil),             // 37: tetragon.KprobeError
-	(*SyscallId)(nil),               // 38: tetragon.SyscallId
-	(*KprobeArgument)(nil),          // 39: tetragon.KprobeArgument
-	(*ProcessKprobe)(nil),           // 40: tetragon.ProcessKprobe
-	(*ProcessTracepoint)(nil),       // 41: tetragon.ProcessTracepoint
-	(*ProcessUprobe)(nil),           // 42: tetragon.ProcessUprobe
-	(*ProcessUsdt)(nil),             // 43: tetragon.ProcessUsdt
-	(*ProcessJava)(nil),             // 44: tetragon.ProcessJava
-	(*ProcessLsm)(nil),              // 45: tetragon.ProcessLsm
-	(*KernelModule)(nil),            // 46: tetragon.KernelModule
-	(*Test)(nil),                    // 47: tetragon.Test
-	(*GetHealthStatusRequest)(nil),  // 48: tetragon.GetHealthStatusRequest
-	(*HealthStatus)(nil),            // 49: tetragon.HealthStatus
-	(*GetHealthStatusResponse)(nil), // 50: tetragon.GetHealthStatusResponse
-	(*ProcessLoader)(nil),           // 51: tetragon.ProcessLoader
-	(*RuntimeHookRequest)(nil),      // 52: tetragon.RuntimeHookRequest
-	(*RuntimeHookResponse)(nil),     // 53: tetragon.RuntimeHookResponse
-	(*Mount)(nil),                   // 54: tetragon.Mount
-	(*CreateContainer)(nil),         // 55: tetragon.CreateContainer
-	(*StackTraceEntry)(nil),         // 56: tetragon.StackTraceEntry
-	nil,                             // 57: tetragon.Pod.PodLabelsEntry
-	nil,                             // 58: tetragon.Pod.PodAnnotationsEntry
-	nil,                             // 59: tetragon.CreateContainer.AnnotationsEntry
-	(*timestamppb.Timestamp)(nil),   // 60: google.protobuf.Timestamp
-	(*wrapperspb.UInt32Value)(nil),  // 61: google.protobuf.UInt32Value
-	(CapabilitiesType)(0),           // 62: tetragon.CapabilitiesType
-	(*wrapperspb.Int32Value)(nil),   // 63: google.protobuf.Int32Value
-	(SecureBitsType)(0),             // 64: tetragon.SecureBitsType
-	(ProcessPrivilegesChanged)(0),   // 65: tetragon.ProcessPrivilegesChanged
-	(*wrapperspb.BoolValue)(nil),    // 66: google.protobuf.BoolValue
-	(BpfCmd)(0),                     // 67: tetragon.BpfCmd
+	(JavaClassUpdateKind)(0),        // 1: tetragon.JavaClassUpdateKind
+	(HealthStatusType)(0),           // 2: tetragon.HealthStatusType
+	(HealthStatusResult)(0),         // 3: tetragon.HealthStatusResult
+	(TaintedBitsType)(0),            // 4: tetragon.TaintedBitsType
+	(*Image)(nil),                   // 5: tetragon.Image
+	(*SecurityContext)(nil),         // 6: tetragon.SecurityContext
+	(*Container)(nil),               // 7: tetragon.Container
+	(*Pod)(nil),                     // 8: tetragon.Pod
+	(*Capabilities)(nil),            // 9: tetragon.Capabilities
+	(*Namespace)(nil),               // 10: tetragon.Namespace
+	(*Namespaces)(nil),              // 11: tetragon.Namespaces
+	(*UserNamespace)(nil),           // 12: tetragon.UserNamespace
+	(*ProcessCredentials)(nil),      // 13: tetragon.ProcessCredentials
+	(*InodeProperties)(nil),         // 14: tetragon.InodeProperties
+	(*FileProperties)(nil),          // 15: tetragon.FileProperties
+	(*BinaryProperties)(nil),        // 16: tetragon.BinaryProperties
+	(*UserRecord)(nil),              // 17: tetragon.UserRecord
+	(*EnvVar)(nil),                  // 18: tetragon.EnvVar
+	(*Process)(nil),                 // 19: tetragon.Process
+	(*ProcessExec)(nil),             // 20: tetragon.ProcessExec
+	(*ProcessExit)(nil),             // 21: tetragon.ProcessExit
+	(*KprobeSock)(nil),              // 22: tetragon.KprobeSock
+	(*KprobeSkb)(nil),               // 23: tetragon.KprobeSkb
+	(*KprobeSockaddr)(nil),          // 24: tetragon.KprobeSockaddr
+	(*KprobeSockaddrUn)(nil),        // 25: tetragon.KprobeSockaddrUn
+	(*KprobeNetDev)(nil),            // 26: tetragon.KprobeNetDev
+	(*KprobePath)(nil),              // 27: tetragon.KprobePath
+	(*KprobeFile)(nil),              // 28: tetragon.KprobeFile
+	(*KprobeTruncatedBytes)(nil),    // 29: tetragon.KprobeTruncatedBytes
+	(*KprobeCred)(nil),              // 30: tetragon.KprobeCred
+	(*KprobeLinuxBinprm)(nil),       // 31: tetragon.KprobeLinuxBinprm
+	(*KprobeCapability)(nil),        // 32: tetragon.KprobeCapability
+	(*KprobeUserNamespace)(nil),     // 33: tetragon.KprobeUserNamespace
+	(*KprobeBpfAttr)(nil),           // 34: tetragon.KprobeBpfAttr
+	(*KprobeBpfProg)(nil),           // 35: tetragon.KprobeBpfProg
+	(*KprobePerfEvent)(nil),         // 36: tetragon.KprobePerfEvent
+	(*KprobeBpfMap)(nil),            // 37: tetragon.KprobeBpfMap
+	(*KprobeError)(nil),             // 38: tetragon.KprobeError
+	(*SyscallId)(nil),               // 39: tetragon.SyscallId
+	(*KprobeArgument)(nil),          // 40: tetragon.KprobeArgument
+	(*ProcessKprobe)(nil),           // 41: tetragon.ProcessKprobe
+	(*ProcessTracepoint)(nil),       // 42: tetragon.ProcessTracepoint
+	(*ProcessUprobe)(nil),           // 43: tetragon.ProcessUprobe
+	(*ProcessUsdt)(nil),             // 44: tetragon.ProcessUsdt
+	(*ProcessJava)(nil),             // 45: tetragon.ProcessJava
+	(*ProcessJavaClass)(nil),        // 46: tetragon.ProcessJavaClass
+	(*ProcessLsm)(nil),              // 47: tetragon.ProcessLsm
+	(*KernelModule)(nil),            // 48: tetragon.KernelModule
+	(*Test)(nil),                    // 49: tetragon.Test
+	(*GetHealthStatusRequest)(nil),  // 50: tetragon.GetHealthStatusRequest
+	(*HealthStatus)(nil),            // 51: tetragon.HealthStatus
+	(*GetHealthStatusResponse)(nil), // 52: tetragon.GetHealthStatusResponse
+	(*ProcessLoader)(nil),           // 53: tetragon.ProcessLoader
+	(*RuntimeHookRequest)(nil),      // 54: tetragon.RuntimeHookRequest
+	(*RuntimeHookResponse)(nil),     // 55: tetragon.RuntimeHookResponse
+	(*Mount)(nil),                   // 56: tetragon.Mount
+	(*CreateContainer)(nil),         // 57: tetragon.CreateContainer
+	(*StackTraceEntry)(nil),         // 58: tetragon.StackTraceEntry
+	nil,                             // 59: tetragon.Pod.PodLabelsEntry
+	nil,                             // 60: tetragon.Pod.PodAnnotationsEntry
+	nil,                             // 61: tetragon.CreateContainer.AnnotationsEntry
+	(*timestamppb.Timestamp)(nil),   // 62: google.protobuf.Timestamp
+	(*wrapperspb.UInt32Value)(nil),  // 63: google.protobuf.UInt32Value
+	(CapabilitiesType)(0),           // 64: tetragon.CapabilitiesType
+	(*wrapperspb.Int32Value)(nil),   // 65: google.protobuf.Int32Value
+	(SecureBitsType)(0),             // 66: tetragon.SecureBitsType
+	(ProcessPrivilegesChanged)(0),   // 67: tetragon.ProcessPrivilegesChanged
+	(*wrapperspb.BoolValue)(nil),    // 68: google.protobuf.BoolValue
+	(BpfCmd)(0),                     // 69: tetragon.BpfCmd
 }
 var file_tetragon_tetragon_proto_depIdxs = []int32{
-	4,   // 0: tetragon.Container.image:type_name -> tetragon.Image
-	60,  // 1: tetragon.Container.start_time:type_name -> google.protobuf.Timestamp
-	61,  // 2: tetragon.Container.pid:type_name -> google.protobuf.UInt32Value
-	5,   // 3: tetragon.Container.security_context:type_name -> tetragon.SecurityContext
-	6,   // 4: tetragon.Pod.container:type_name -> tetragon.Container
-	57,  // 5: tetragon.Pod.pod_labels:type_name -> tetragon.Pod.PodLabelsEntry
-	58,  // 6: tetragon.Pod.pod_annotations:type_name -> tetragon.Pod.PodAnnotationsEntry
-	62,  // 7: tetragon.Capabilities.permitted:type_name -> tetragon.CapabilitiesType
-	62,  // 8: tetragon.Capabilities.effective:type_name -> tetragon.CapabilitiesType
-	62,  // 9: tetragon.Capabilities.inheritable:type_name -> tetragon.CapabilitiesType
-	9,   // 10: tetragon.Namespaces.uts:type_name -> tetragon.Namespace
-	9,   // 11: tetragon.Namespaces.ipc:type_name -> tetragon.Namespace
-	9,   // 12: tetragon.Namespaces.mnt:type_name -> tetragon.Namespace
-	9,   // 13: tetragon.Namespaces.pid:type_name -> tetragon.Namespace
-	9,   // 14: tetragon.Namespaces.pid_for_children:type_name -> tetragon.Namespace
-	9,   // 15: tetragon.Namespaces.net:type_name -> tetragon.Namespace
-	9,   // 16: tetragon.Namespaces.time:type_name -> tetragon.Namespace
-	9,   // 17: tetragon.Namespaces.time_for_children:type_name -> tetragon.Namespace
-	9,   // 18: tetragon.Namespaces.cgroup:type_name -> tetragon.Namespace
-	9,   // 19: tetragon.Namespaces.user:type_name -> tetragon.Namespace
-	63,  // 20: tetragon.UserNamespace.level:type_name -> google.protobuf.Int32Value
-	61,  // 21: tetragon.UserNamespace.uid:type_name -> google.protobuf.UInt32Value
-	61,  // 22: tetragon.UserNamespace.gid:type_name -> google.protobuf.UInt32Value
-	9,   // 23: tetragon.UserNamespace.ns:type_name -> tetragon.Namespace
-	61,  // 24: tetragon.ProcessCredentials.uid:type_name -> google.protobuf.UInt32Value
-	61,  // 25: tetragon.ProcessCredentials.gid:type_name -> google.protobuf.UInt32Value
-	61,  // 26: tetragon.ProcessCredentials.euid:type_name -> google.protobuf.UInt32Value
-	61,  // 27: tetragon.ProcessCredentials.egid:type_name -> google.protobuf.UInt32Value
-	61,  // 28: tetragon.ProcessCredentials.suid:type_name -> google.protobuf.UInt32Value
-	61,  // 29: tetragon.ProcessCredentials.sgid:type_name -> google.protobuf.UInt32Value
-	61,  // 30: tetragon.ProcessCredentials.fsuid:type_name -> google.protobuf.UInt32Value
-	61,  // 31: tetragon.ProcessCredentials.fsgid:type_name -> google.protobuf.UInt32Value
-	64,  // 32: tetragon.ProcessCredentials.securebits:type_name -> tetragon.SecureBitsType
-	8,   // 33: tetragon.ProcessCredentials.caps:type_name -> tetragon.Capabilities
-	11,  // 34: tetragon.ProcessCredentials.user_ns:type_name -> tetragon.UserNamespace
-	61,  // 35: tetragon.InodeProperties.links:type_name -> google.protobuf.UInt32Value
-	13,  // 36: tetragon.FileProperties.inode:type_name -> tetragon.InodeProperties
-	61,  // 37: tetragon.BinaryProperties.setuid:type_name -> google.protobuf.UInt32Value
-	61,  // 38: tetragon.BinaryProperties.setgid:type_name -> google.protobuf.UInt32Value
-	65,  // 39: tetragon.BinaryProperties.privileges_changed:type_name -> tetragon.ProcessPrivilegesChanged
-	14,  // 40: tetragon.BinaryProperties.file:type_name -> tetragon.FileProperties
-	61,  // 41: tetragon.Process.pid:type_name -> google.protobuf.UInt32Value
-	61,  // 42: tetragon.Process.uid:type_name -> google.protobuf.UInt32Value
-	60,  // 43: tetragon.Process.start_time:type_name -> google.protobuf.Timestamp
-	61,  // 44: tetragon.Process.auid:type_name -> google.protobuf.UInt32Value
-	7,   // 45: tetragon.Process.pod:type_name -> tetragon.Pod
-	8,   // 46: tetragon.Process.cap:type_name -> tetragon.Capabilities
-	10,  // 47: tetragon.Process.ns:type_name -> tetragon.Namespaces
-	61,  // 48: tetragon.Process.tid:type_name -> google.protobuf.UInt32Value
-	12,  // 49: tetragon.Process.process_credentials:type_name -> tetragon.ProcessCredentials
-	15,  // 50: tetragon.Process.binary_properties:type_name -> tetragon.BinaryProperties
-	16,  // 51: tetragon.Process.user:type_name -> tetragon.UserRecord
-	66,  // 52: tetragon.Process.in_init_tree:type_name -> google.protobuf.BoolValue
-	17,  // 53: tetragon.Process.environment_variables:type_name -> tetragon.EnvVar
-	18,  // 54: tetragon.ProcessExec.process:type_name -> tetragon.Process
-	18,  // 55: tetragon.ProcessExec.parent:type_name -> tetragon.Process
-	18,  // 56: tetragon.ProcessExec.ancestors:type_name -> tetragon.Process
-	18,  // 57: tetragon.ProcessExit.process:type_name -> tetragon.Process
-	18,  // 58: tetragon.ProcessExit.parent:type_name -> tetragon.Process
-	60,  // 59: tetragon.ProcessExit.time:type_name -> google.protobuf.Timestamp
-	18,  // 60: tetragon.ProcessExit.ancestors:type_name -> tetragon.Process
-	62,  // 61: tetragon.KprobeCred.permitted:type_name -> tetragon.CapabilitiesType
-	62,  // 62: tetragon.KprobeCred.effective:type_name -> tetragon.CapabilitiesType
-	62,  // 63: tetragon.KprobeCred.inheritable:type_name -> tetragon.CapabilitiesType
-	63,  // 64: tetragon.KprobeCapability.value:type_name -> google.protobuf.Int32Value
-	63,  // 65: tetragon.KprobeUserNamespace.level:type_name -> google.protobuf.Int32Value
-	61,  // 66: tetragon.KprobeUserNamespace.owner:type_name -> google.protobuf.UInt32Value
-	61,  // 67: tetragon.KprobeUserNamespace.group:type_name -> google.protobuf.UInt32Value
-	9,   // 68: tetragon.KprobeUserNamespace.ns:type_name -> tetragon.Namespace
-	22,  // 69: tetragon.KprobeArgument.skb_arg:type_name -> tetragon.KprobeSkb
-	26,  // 70: tetragon.KprobeArgument.path_arg:type_name -> tetragon.KprobePath
-	27,  // 71: tetragon.KprobeArgument.file_arg:type_name -> tetragon.KprobeFile
-	28,  // 72: tetragon.KprobeArgument.truncated_bytes_arg:type_name -> tetragon.KprobeTruncatedBytes
-	21,  // 73: tetragon.KprobeArgument.sock_arg:type_name -> tetragon.KprobeSock
-	29,  // 74: tetragon.KprobeArgument.cred_arg:type_name -> tetragon.KprobeCred
-	33,  // 75: tetragon.KprobeArgument.bpf_attr_arg:type_name -> tetragon.KprobeBpfAttr
-	35,  // 76: tetragon.KprobeArgument.perf_event_arg:type_name -> tetragon.KprobePerfEvent
-	36,  // 77: tetragon.KprobeArgument.bpf_map_arg:type_name -> tetragon.KprobeBpfMap
-	32,  // 78: tetragon.KprobeArgument.user_namespace_arg:type_name -> tetragon.KprobeUserNamespace
-	31,  // 79: tetragon.KprobeArgument.capability_arg:type_name -> tetragon.KprobeCapability
-	12,  // 80: tetragon.KprobeArgument.process_credentials_arg:type_name -> tetragon.ProcessCredentials
-	11,  // 81: tetragon.KprobeArgument.user_ns_arg:type_name -> tetragon.UserNamespace
-	46,  // 82: tetragon.KprobeArgument.module_arg:type_name -> tetragon.KernelModule
-	30,  // 83: tetragon.KprobeArgument.linux_binprm_arg:type_name -> tetragon.KprobeLinuxBinprm
-	25,  // 84: tetragon.KprobeArgument.net_dev_arg:type_name -> tetragon.KprobeNetDev
-	67,  // 85: tetragon.KprobeArgument.bpf_cmd_arg:type_name -> tetragon.BpfCmd
-	38,  // 86: tetragon.KprobeArgument.syscall_id:type_name -> tetragon.SyscallId
-	23,  // 87: tetragon.KprobeArgument.sockaddr_arg:type_name -> tetragon.KprobeSockaddr
-	34,  // 88: tetragon.KprobeArgument.bpf_prog_arg:type_name -> tetragon.KprobeBpfProg
-	37,  // 89: tetragon.KprobeArgument.error_arg:type_name -> tetragon.KprobeError
-	24,  // 90: tetragon.KprobeArgument.sockaddrun_arg:type_name -> tetragon.KprobeSockaddrUn
-	18,  // 91: tetragon.ProcessKprobe.process:type_name -> tetragon.Process
-	18,  // 92: tetragon.ProcessKprobe.parent:type_name -> tetragon.Process
-	39,  // 93: tetragon.ProcessKprobe.args:type_name -> tetragon.KprobeArgument
-	39,  // 94: tetragon.ProcessKprobe.return:type_name -> tetragon.KprobeArgument
+	5,   // 0: tetragon.Container.image:type_name -> tetragon.Image
+	62,  // 1: tetragon.Container.start_time:type_name -> google.protobuf.Timestamp
+	63,  // 2: tetragon.Container.pid:type_name -> google.protobuf.UInt32Value
+	6,   // 3: tetragon.Container.security_context:type_name -> tetragon.SecurityContext
+	7,   // 4: tetragon.Pod.container:type_name -> tetragon.Container
+	59,  // 5: tetragon.Pod.pod_labels:type_name -> tetragon.Pod.PodLabelsEntry
+	60,  // 6: tetragon.Pod.pod_annotations:type_name -> tetragon.Pod.PodAnnotationsEntry
+	64,  // 7: tetragon.Capabilities.permitted:type_name -> tetragon.CapabilitiesType
+	64,  // 8: tetragon.Capabilities.effective:type_name -> tetragon.CapabilitiesType
+	64,  // 9: tetragon.Capabilities.inheritable:type_name -> tetragon.CapabilitiesType
+	10,  // 10: tetragon.Namespaces.uts:type_name -> tetragon.Namespace
+	10,  // 11: tetragon.Namespaces.ipc:type_name -> tetragon.Namespace
+	10,  // 12: tetragon.Namespaces.mnt:type_name -> tetragon.Namespace
+	10,  // 13: tetragon.Namespaces.pid:type_name -> tetragon.Namespace
+	10,  // 14: tetragon.Namespaces.pid_for_children:type_name -> tetragon.Namespace
+	10,  // 15: tetragon.Namespaces.net:type_name -> tetragon.Namespace
+	10,  // 16: tetragon.Namespaces.time:type_name -> tetragon.Namespace
+	10,  // 17: tetragon.Namespaces.time_for_children:type_name -> tetragon.Namespace
+	10,  // 18: tetragon.Namespaces.cgroup:type_name -> tetragon.Namespace
+	10,  // 19: tetragon.Namespaces.user:type_name -> tetragon.Namespace
+	65,  // 20: tetragon.UserNamespace.level:type_name -> google.protobuf.Int32Value
+	63,  // 21: tetragon.UserNamespace.uid:type_name -> google.protobuf.UInt32Value
+	63,  // 22: tetragon.UserNamespace.gid:type_name -> google.protobuf.UInt32Value
+	10,  // 23: tetragon.UserNamespace.ns:type_name -> tetragon.Namespace
+	63,  // 24: tetragon.ProcessCredentials.uid:type_name -> google.protobuf.UInt32Value
+	63,  // 25: tetragon.ProcessCredentials.gid:type_name -> google.protobuf.UInt32Value
+	63,  // 26: tetragon.ProcessCredentials.euid:type_name -> google.protobuf.UInt32Value
+	63,  // 27: tetragon.ProcessCredentials.egid:type_name -> google.protobuf.UInt32Value
+	63,  // 28: tetragon.ProcessCredentials.suid:type_name -> google.protobuf.UInt32Value
+	63,  // 29: tetragon.ProcessCredentials.sgid:type_name -> google.protobuf.UInt32Value
+	63,  // 30: tetragon.ProcessCredentials.fsuid:type_name -> google.protobuf.UInt32Value
+	63,  // 31: tetragon.ProcessCredentials.fsgid:type_name -> google.protobuf.UInt32Value
+	66,  // 32: tetragon.ProcessCredentials.securebits:type_name -> tetragon.SecureBitsType
+	9,   // 33: tetragon.ProcessCredentials.caps:type_name -> tetragon.Capabilities
+	12,  // 34: tetragon.ProcessCredentials.user_ns:type_name -> tetragon.UserNamespace
+	63,  // 35: tetragon.InodeProperties.links:type_name -> google.protobuf.UInt32Value
+	14,  // 36: tetragon.FileProperties.inode:type_name -> tetragon.InodeProperties
+	63,  // 37: tetragon.BinaryProperties.setuid:type_name -> google.protobuf.UInt32Value
+	63,  // 38: tetragon.BinaryProperties.setgid:type_name -> google.protobuf.UInt32Value
+	67,  // 39: tetragon.BinaryProperties.privileges_changed:type_name -> tetragon.ProcessPrivilegesChanged
+	15,  // 40: tetragon.BinaryProperties.file:type_name -> tetragon.FileProperties
+	63,  // 41: tetragon.Process.pid:type_name -> google.protobuf.UInt32Value
+	63,  // 42: tetragon.Process.uid:type_name -> google.protobuf.UInt32Value
+	62,  // 43: tetragon.Process.start_time:type_name -> google.protobuf.Timestamp
+	63,  // 44: tetragon.Process.auid:type_name -> google.protobuf.UInt32Value
+	8,   // 45: tetragon.Process.pod:type_name -> tetragon.Pod
+	9,   // 46: tetragon.Process.cap:type_name -> tetragon.Capabilities
+	11,  // 47: tetragon.Process.ns:type_name -> tetragon.Namespaces
+	63,  // 48: tetragon.Process.tid:type_name -> google.protobuf.UInt32Value
+	13,  // 49: tetragon.Process.process_credentials:type_name -> tetragon.ProcessCredentials
+	16,  // 50: tetragon.Process.binary_properties:type_name -> tetragon.BinaryProperties
+	17,  // 51: tetragon.Process.user:type_name -> tetragon.UserRecord
+	68,  // 52: tetragon.Process.in_init_tree:type_name -> google.protobuf.BoolValue
+	18,  // 53: tetragon.Process.environment_variables:type_name -> tetragon.EnvVar
+	19,  // 54: tetragon.ProcessExec.process:type_name -> tetragon.Process
+	19,  // 55: tetragon.ProcessExec.parent:type_name -> tetragon.Process
+	19,  // 56: tetragon.ProcessExec.ancestors:type_name -> tetragon.Process
+	19,  // 57: tetragon.ProcessExit.process:type_name -> tetragon.Process
+	19,  // 58: tetragon.ProcessExit.parent:type_name -> tetragon.Process
+	62,  // 59: tetragon.ProcessExit.time:type_name -> google.protobuf.Timestamp
+	19,  // 60: tetragon.ProcessExit.ancestors:type_name -> tetragon.Process
+	64,  // 61: tetragon.KprobeCred.permitted:type_name -> tetragon.CapabilitiesType
+	64,  // 62: tetragon.KprobeCred.effective:type_name -> tetragon.CapabilitiesType
+	64,  // 63: tetragon.KprobeCred.inheritable:type_name -> tetragon.CapabilitiesType
+	65,  // 64: tetragon.KprobeCapability.value:type_name -> google.protobuf.Int32Value
+	65,  // 65: tetragon.KprobeUserNamespace.level:type_name -> google.protobuf.Int32Value
+	63,  // 66: tetragon.KprobeUserNamespace.owner:type_name -> google.protobuf.UInt32Value
+	63,  // 67: tetragon.KprobeUserNamespace.group:type_name -> google.protobuf.UInt32Value
+	10,  // 68: tetragon.KprobeUserNamespace.ns:type_name -> tetragon.Namespace
+	23,  // 69: tetragon.KprobeArgument.skb_arg:type_name -> tetragon.KprobeSkb
+	27,  // 70: tetragon.KprobeArgument.path_arg:type_name -> tetragon.KprobePath
+	28,  // 71: tetragon.KprobeArgument.file_arg:type_name -> tetragon.KprobeFile
+	29,  // 72: tetragon.KprobeArgument.truncated_bytes_arg:type_name -> tetragon.KprobeTruncatedBytes
+	22,  // 73: tetragon.KprobeArgument.sock_arg:type_name -> tetragon.KprobeSock
+	30,  // 74: tetragon.KprobeArgument.cred_arg:type_name -> tetragon.KprobeCred
+	34,  // 75: tetragon.KprobeArgument.bpf_attr_arg:type_name -> tetragon.KprobeBpfAttr
+	36,  // 76: tetragon.KprobeArgument.perf_event_arg:type_name -> tetragon.KprobePerfEvent
+	37,  // 77: tetragon.KprobeArgument.bpf_map_arg:type_name -> tetragon.KprobeBpfMap
+	33,  // 78: tetragon.KprobeArgument.user_namespace_arg:type_name -> tetragon.KprobeUserNamespace
+	32,  // 79: tetragon.KprobeArgument.capability_arg:type_name -> tetragon.KprobeCapability
+	13,  // 80: tetragon.KprobeArgument.process_credentials_arg:type_name -> tetragon.ProcessCredentials
+	12,  // 81: tetragon.KprobeArgument.user_ns_arg:type_name -> tetragon.UserNamespace
+	48,  // 82: tetragon.KprobeArgument.module_arg:type_name -> tetragon.KernelModule
+	31,  // 83: tetragon.KprobeArgument.linux_binprm_arg:type_name -> tetragon.KprobeLinuxBinprm
+	26,  // 84: tetragon.KprobeArgument.net_dev_arg:type_name -> tetragon.KprobeNetDev
+	69,  // 85: tetragon.KprobeArgument.bpf_cmd_arg:type_name -> tetragon.BpfCmd
+	39,  // 86: tetragon.KprobeArgument.syscall_id:type_name -> tetragon.SyscallId
+	24,  // 87: tetragon.KprobeArgument.sockaddr_arg:type_name -> tetragon.KprobeSockaddr
+	35,  // 88: tetragon.KprobeArgument.bpf_prog_arg:type_name -> tetragon.KprobeBpfProg
+	38,  // 89: tetragon.KprobeArgument.error_arg:type_name -> tetragon.KprobeError
+	25,  // 90: tetragon.KprobeArgument.sockaddrun_arg:type_name -> tetragon.KprobeSockaddrUn
+	19,  // 91: tetragon.ProcessKprobe.process:type_name -> tetragon.Process
+	19,  // 92: tetragon.ProcessKprobe.parent:type_name -> tetragon.Process
+	40,  // 93: tetragon.ProcessKprobe.args:type_name -> tetragon.KprobeArgument
+	40,  // 94: tetragon.ProcessKprobe.return:type_name -> tetragon.KprobeArgument
 	0,   // 95: tetragon.ProcessKprobe.action:type_name -> tetragon.KprobeAction
-	56,  // 96: tetragon.ProcessKprobe.kernel_stack_trace:type_name -> tetragon.StackTraceEntry
+	58,  // 96: tetragon.ProcessKprobe.kernel_stack_trace:type_name -> tetragon.StackTraceEntry
 	0,   // 97: tetragon.ProcessKprobe.return_action:type_name -> tetragon.KprobeAction
-	56,  // 98: tetragon.ProcessKprobe.user_stack_trace:type_name -> tetragon.StackTraceEntry
-	18,  // 99: tetragon.ProcessKprobe.ancestors:type_name -> tetragon.Process
-	39,  // 100: tetragon.ProcessKprobe.data:type_name -> tetragon.KprobeArgument
-	18,  // 101: tetragon.ProcessTracepoint.process:type_name -> tetragon.Process
-	18,  // 102: tetragon.ProcessTracepoint.parent:type_name -> tetragon.Process
-	39,  // 103: tetragon.ProcessTracepoint.args:type_name -> tetragon.KprobeArgument
+	58,  // 98: tetragon.ProcessKprobe.user_stack_trace:type_name -> tetragon.StackTraceEntry
+	19,  // 99: tetragon.ProcessKprobe.ancestors:type_name -> tetragon.Process
+	40,  // 100: tetragon.ProcessKprobe.data:type_name -> tetragon.KprobeArgument
+	19,  // 101: tetragon.ProcessTracepoint.process:type_name -> tetragon.Process
+	19,  // 102: tetragon.ProcessTracepoint.parent:type_name -> tetragon.Process
+	40,  // 103: tetragon.ProcessTracepoint.args:type_name -> tetragon.KprobeArgument
 	0,   // 104: tetragon.ProcessTracepoint.action:type_name -> tetragon.KprobeAction
-	18,  // 105: tetragon.ProcessTracepoint.ancestors:type_name -> tetragon.Process
-	18,  // 106: tetragon.ProcessUprobe.process:type_name -> tetragon.Process
-	18,  // 107: tetragon.ProcessUprobe.parent:type_name -> tetragon.Process
-	39,  // 108: tetragon.ProcessUprobe.args:type_name -> tetragon.KprobeArgument
-	18,  // 109: tetragon.ProcessUprobe.ancestors:type_name -> tetragon.Process
+	19,  // 105: tetragon.ProcessTracepoint.ancestors:type_name -> tetragon.Process
+	19,  // 106: tetragon.ProcessUprobe.process:type_name -> tetragon.Process
+	19,  // 107: tetragon.ProcessUprobe.parent:type_name -> tetragon.Process
+	40,  // 108: tetragon.ProcessUprobe.args:type_name -> tetragon.KprobeArgument
+	19,  // 109: tetragon.ProcessUprobe.ancestors:type_name -> tetragon.Process
 	0,   // 110: tetragon.ProcessUprobe.action:type_name -> tetragon.KprobeAction
-	39,  // 111: tetragon.ProcessUprobe.data:type_name -> tetragon.KprobeArgument
-	56,  // 112: tetragon.ProcessUprobe.user_stack_trace:type_name -> tetragon.StackTraceEntry
-	18,  // 113: tetragon.ProcessUsdt.process:type_name -> tetragon.Process
-	18,  // 114: tetragon.ProcessUsdt.parent:type_name -> tetragon.Process
-	39,  // 115: tetragon.ProcessUsdt.args:type_name -> tetragon.KprobeArgument
-	18,  // 116: tetragon.ProcessUsdt.ancestors:type_name -> tetragon.Process
+	40,  // 111: tetragon.ProcessUprobe.data:type_name -> tetragon.KprobeArgument
+	58,  // 112: tetragon.ProcessUprobe.user_stack_trace:type_name -> tetragon.StackTraceEntry
+	19,  // 113: tetragon.ProcessUsdt.process:type_name -> tetragon.Process
+	19,  // 114: tetragon.ProcessUsdt.parent:type_name -> tetragon.Process
+	40,  // 115: tetragon.ProcessUsdt.args:type_name -> tetragon.KprobeArgument
+	19,  // 116: tetragon.ProcessUsdt.ancestors:type_name -> tetragon.Process
 	0,   // 117: tetragon.ProcessUsdt.action:type_name -> tetragon.KprobeAction
-	18,  // 118: tetragon.ProcessJava.process:type_name -> tetragon.Process
-	18,  // 119: tetragon.ProcessJava.parent:type_name -> tetragon.Process
-	18,  // 120: tetragon.ProcessJava.ancestors:type_name -> tetragon.Process
-	18,  // 121: tetragon.ProcessLsm.process:type_name -> tetragon.Process
-	18,  // 122: tetragon.ProcessLsm.parent:type_name -> tetragon.Process
-	39,  // 123: tetragon.ProcessLsm.args:type_name -> tetragon.KprobeArgument
-	0,   // 124: tetragon.ProcessLsm.action:type_name -> tetragon.KprobeAction
-	18,  // 125: tetragon.ProcessLsm.ancestors:type_name -> tetragon.Process
-	66,  // 126: tetragon.KernelModule.signature_ok:type_name -> google.protobuf.BoolValue
-	3,   // 127: tetragon.KernelModule.tainted:type_name -> tetragon.TaintedBitsType
-	1,   // 128: tetragon.GetHealthStatusRequest.event_set:type_name -> tetragon.HealthStatusType
-	1,   // 129: tetragon.HealthStatus.event:type_name -> tetragon.HealthStatusType
-	2,   // 130: tetragon.HealthStatus.status:type_name -> tetragon.HealthStatusResult
-	49,  // 131: tetragon.GetHealthStatusResponse.health_status:type_name -> tetragon.HealthStatus
-	18,  // 132: tetragon.ProcessLoader.process:type_name -> tetragon.Process
-	18,  // 133: tetragon.ProcessLoader.parent:type_name -> tetragon.Process
-	18,  // 134: tetragon.ProcessLoader.ancestors:type_name -> tetragon.Process
-	55,  // 135: tetragon.RuntimeHookRequest.createContainer:type_name -> tetragon.CreateContainer
-	59,  // 136: tetragon.CreateContainer.annotations:type_name -> tetragon.CreateContainer.AnnotationsEntry
-	54,  // 137: tetragon.CreateContainer.mounts:type_name -> tetragon.Mount
-	138, // [138:138] is the sub-list for method output_type
-	138, // [138:138] is the sub-list for method input_type
-	138, // [138:138] is the sub-list for extension type_name
-	138, // [138:138] is the sub-list for extension extendee
-	0,   // [0:138] is the sub-list for field type_name
+	19,  // 118: tetragon.ProcessJava.process:type_name -> tetragon.Process
+	19,  // 119: tetragon.ProcessJava.parent:type_name -> tetragon.Process
+	19,  // 120: tetragon.ProcessJava.ancestors:type_name -> tetragon.Process
+	19,  // 121: tetragon.ProcessJavaClass.process:type_name -> tetragon.Process
+	1,   // 122: tetragon.ProcessJavaClass.update_kind:type_name -> tetragon.JavaClassUpdateKind
+	19,  // 123: tetragon.ProcessLsm.process:type_name -> tetragon.Process
+	19,  // 124: tetragon.ProcessLsm.parent:type_name -> tetragon.Process
+	40,  // 125: tetragon.ProcessLsm.args:type_name -> tetragon.KprobeArgument
+	0,   // 126: tetragon.ProcessLsm.action:type_name -> tetragon.KprobeAction
+	19,  // 127: tetragon.ProcessLsm.ancestors:type_name -> tetragon.Process
+	68,  // 128: tetragon.KernelModule.signature_ok:type_name -> google.protobuf.BoolValue
+	4,   // 129: tetragon.KernelModule.tainted:type_name -> tetragon.TaintedBitsType
+	2,   // 130: tetragon.GetHealthStatusRequest.event_set:type_name -> tetragon.HealthStatusType
+	2,   // 131: tetragon.HealthStatus.event:type_name -> tetragon.HealthStatusType
+	3,   // 132: tetragon.HealthStatus.status:type_name -> tetragon.HealthStatusResult
+	51,  // 133: tetragon.GetHealthStatusResponse.health_status:type_name -> tetragon.HealthStatus
+	19,  // 134: tetragon.ProcessLoader.process:type_name -> tetragon.Process
+	19,  // 135: tetragon.ProcessLoader.parent:type_name -> tetragon.Process
+	19,  // 136: tetragon.ProcessLoader.ancestors:type_name -> tetragon.Process
+	57,  // 137: tetragon.RuntimeHookRequest.createContainer:type_name -> tetragon.CreateContainer
+	61,  // 138: tetragon.CreateContainer.annotations:type_name -> tetragon.CreateContainer.AnnotationsEntry
+	56,  // 139: tetragon.CreateContainer.mounts:type_name -> tetragon.Mount
+	140, // [140:140] is the sub-list for method output_type
+	140, // [140:140] is the sub-list for method input_type
+	140, // [140:140] is the sub-list for extension type_name
+	140, // [140:140] is the sub-list for extension extendee
+	0,   // [0:140] is the sub-list for field type_name
 }
 
 func init() { file_tetragon_tetragon_proto_init() }
@@ -6321,7 +6694,7 @@ func file_tetragon_tetragon_proto_init() {
 		(*KprobeArgument_ErrorArg)(nil),
 		(*KprobeArgument_SockaddrunArg)(nil),
 	}
-	file_tetragon_tetragon_proto_msgTypes[48].OneofWrappers = []any{
+	file_tetragon_tetragon_proto_msgTypes[49].OneofWrappers = []any{
 		(*RuntimeHookRequest_CreateContainer)(nil),
 	}
 	type x struct{}
@@ -6329,8 +6702,8 @@ func file_tetragon_tetragon_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_tetragon_tetragon_proto_rawDesc,
-			NumEnums:      4,
-			NumMessages:   56,
+			NumEnums:      5,
+			NumMessages:   57,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

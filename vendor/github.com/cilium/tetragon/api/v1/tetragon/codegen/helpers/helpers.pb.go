@@ -43,6 +43,8 @@ func ResponseTypeString(response *tetragon.GetEventsResponse) (string, error) {
 		return tetragon.EventType_PROCESS_USDT.String(), nil
 	case *tetragon.GetEventsResponse_ProcessJava:
 		return tetragon.EventType_PROCESS_JAVA.String(), nil
+	case *tetragon.GetEventsResponse_ProcessJavaClass:
+		return tetragon.EventType_PROCESS_JAVA_CLASS.String(), nil
 	case *tetragon.GetEventsResponse_Test:
 		return tetragon.EventType_TEST.String(), nil
 	case *tetragon.GetEventsResponse_RateLimitInfo:
@@ -83,6 +85,8 @@ func ResponseInnerGetProcess(event tetragon.IsGetEventsResponse_Event) *tetragon
 		return ev.ProcessUsdt.Process
 	case *tetragon.GetEventsResponse_ProcessJava:
 		return ev.ProcessJava.Process
+	case *tetragon.GetEventsResponse_ProcessJavaClass:
+		return ev.ProcessJavaClass.Process
 	case *tetragon.GetEventsResponse_ProcessLsm:
 		return ev.ProcessLsm.Process
 	case *tetragon.GetEventsResponse_ProcessLoader:
@@ -195,6 +199,7 @@ func ResponseTypeMap() map[string]proto.Message {
 		"process_lsm":        &tetragon.ProcessLsm{},
 		"process_usdt":       &tetragon.ProcessUsdt{},
 		"process_java":       &tetragon.ProcessJava{},
+		"process_java_class": &tetragon.ProcessJavaClass{},
 		"test":               &tetragon.Test{},
 		"rate_limit_info":    &tetragon.RateLimitInfo{},
 	}
@@ -224,6 +229,8 @@ func ProcessEventMapTuple(response *tetragon.GetEventsResponse) (string, any, an
 		return "process_usdt", response.GetProcessUsdt(), (*tetragon.ProcessUsdt)(nil)
 	case *tetragon.GetEventsResponse_ProcessJava:
 		return "process_java", response.GetProcessJava(), (*tetragon.ProcessJava)(nil)
+	case *tetragon.GetEventsResponse_ProcessJavaClass:
+		return "process_java_class", response.GetProcessJavaClass(), (*tetragon.ProcessJavaClass)(nil)
 	case *tetragon.GetEventsResponse_Test:
 		return "test", response.GetTest(), (*tetragon.Test)(nil)
 	case *tetragon.GetEventsResponse_RateLimitInfo:
@@ -246,6 +253,7 @@ func ProcessEventMapEmpty() map[string]any {
 		"process_lsm":        (*tetragon.ProcessLsm)(nil),
 		"process_usdt":       (*tetragon.ProcessUsdt)(nil),
 		"process_java":       (*tetragon.ProcessJava)(nil),
+		"process_java_class": (*tetragon.ProcessJavaClass)(nil),
 		"test":               (*tetragon.Test)(nil),
 		"rate_limit_info":    (*tetragon.RateLimitInfo)(nil),
 	}
