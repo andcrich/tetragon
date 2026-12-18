@@ -30,10 +30,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     make VERSION=$TETRAGON_VERSION TARGET_ARCH=$TARGETARCH tetragon tetra
 
 # Build the native JVMTI agent with the target architecture's C toolchain.
-FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS java-agent-builder
+FROM --platform=$BUILDPLATFORM ubuntu:20.04 AS java-agent-builder
 WORKDIR /src/tetragon
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y openjdk-21-jdk-headless gcc make libc6-dev gcc-aarch64-linux-gnu
+RUN apt-get update && apt-get install -y openjdk-17-jdk-headless gcc make libc6-dev gcc-aarch64-linux-gnu
 COPY jvmti ./jvmti
 COPY pkg/javaattach/agent ./pkg/javaattach/agent
 RUN if [ "$TARGETARCH" = "arm64" ]; then \

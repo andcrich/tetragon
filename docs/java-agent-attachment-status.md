@@ -30,13 +30,18 @@ host directory, including when `hostDir` is customized.
 
 ## Native libc compatibility
 
-The current Ubuntu 24.04-built library requires symbols through
+The previous Ubuntu 24.04-built library required symbols through
 `GLIBC_2.34`. In a disposable Ubuntu 20.04 container (glibc 2.31), a real
 JDK 17 rejected it with `GLIBC_2.33 not found` before `Agent_OnLoad`; the JVM
 did not start. Code inside the native agent cannot fail open at that point.
-An earlier prototype compiled against Ubuntu 20.04 headers required no
-symbol newer than `GLIBC_2.17` and loaded in the glibc 2.31 test container,
-but it was not the current release source or an actual glibc 2.17 test.
+
+The Dockerfile now builds the native library on Ubuntu 20.04 with JDK 17
+headers. In the lab, the exact package set built the current source for
+amd64 and arm64; both artifacts require no symbol newer than `GLIBC_2.17`.
+The amd64 artifact loaded and Java exited normally with JDK 17 in the glibc
+2.31 container when the controller socket was absent. A separate build of
+the same source loaded with JDK 17, 21, and 27 there. An actual glibc 2.17
+runtime and an arm64 JVM remain untested.
 
 Building against an older glibc can set a lower glibc support floor, subject
 to a symbol check and real JVM tests. It does not make the library compatible
@@ -100,10 +105,8 @@ need an explicit release contract.
 
 ## Coverage limits to settle before release
 
-- The image currently builds the `.so` on Ubuntu 24.04. A glibc 2.31 lab
-  image rejected a library built on that base before `Agent_OnLoad` ran, so
-  the native fail-open path could not protect JVM startup. The minimum glibc
-  version needs to be chosen and tested. A musl-based JVM needs a separately
+- The older-glibc build loads on glibc 2.31, but the minimum supported glibc
+  version still needs a real runtime test. A musl-based JVM needs a separately
   built and selected native library; an older glibc build alone does not
   solve that ABI difference.
 - The NRI adjustment does not expose the container root filesystem for a
