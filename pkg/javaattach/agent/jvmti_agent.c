@@ -2816,7 +2816,11 @@ static void JNICALL class_file_load_hook(jvmtiEnv *jvmti, JNIEnv *jni,
 		? installed->len : (uint32_t)len;
 	uint32_t patch_policy = 0;
 	for (patch_rule *r = g_patches; r; r = r->next)
-		if (patch_matches(r, name, base, base_len)) {
+		/* Retain an installed patch when its policy is removed, but also
+		 * allow a replacement policy to match the VM's original class
+		 * bytes after a controller restart or policy update. */
+		if (patch_matches(r, name, base, base_len) ||
+		    (installed && patch_matches(r, name, bytes, (size_t)len))) {
 			base = r->bytes;
 			base_len = r->len;
 			patch_policy = r->policy_id;

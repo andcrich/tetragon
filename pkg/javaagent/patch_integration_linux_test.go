@@ -161,6 +161,160 @@ func TestRealJVMPatch(t *testing.T) {
 	}
 }
 
+// TestRealJVMPatchReconnect keeps the JVM alive while replacing its control
+// server. The second server must apply its policy to the already loaded class
+// without loading another native agent or losing the original class bytes.
+func TestRealJVMPatchReconnect(t *testing.T) {
+	java, agent := os.Getenv("TG_TEST_JAVA"), os.Getenv("TG_TEST_JVM_AGENT")
+	if java == "" || agent == "" {
+		t.Skip("set TG_TEST_JAVA and TG_TEST_JVM_AGENT for the JVMTI patch test")
+	}
+	javac := os.Getenv("TG_TEST_JAVAC")
+	if javac == "" {
+		javac = filepath.Join(filepath.Dir(java), "javac")
+	}
+	oldDir, oldBytes := compilePatchFixture(t, javac, "old")
+	_, firstBytes := compilePatchFixture(t, javac, "first")
+	_, secondBytes := compilePatchFixture(t, javac, "second")
+	feature := int32(binary.BigEndian.Uint16(firstBytes[6:8])) - 44
+	oldDigest := sha256.Sum256(oldBytes)
+	newPolicy := func(replacement []byte) Policy {
+		t.Helper()
+		digest := sha256.Sum256(replacement)
+		patch, err := PatchFromPolicy(2, 0, "PatchTarget", "KnownBad",
+			[]int32{feature}, []string{hex.EncodeToString(oldDigest[:])},
+			[]string{hex.EncodeToString(digest[:])}, replacement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Policy{ID: 2, Name: "patch-reconnect", Patches: []Patch{patch}}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "java.sock")
+	first := NewServer(path, nil)
+	if err := first.SetPolicy(newPolicy(firstBytes)); err != nil {
+		t.Fatal(err)
+	}
+	firstCtx, stopFirst := context.WithCancel(ctx)
+	defer stopFirst()
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- first.Listen(firstCtx) }()
+	if err := first.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(ctx, java, "-agentpath:"+agent+"="+path,
+		"-cp", oldDir, "PatchProbe")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	pid := uint32(cmd.Process.Pid)
+	startTicks, err := processStartTicks(int(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300 && !first.StartupPending(pid, startTicks); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !first.StartupPending(pid, startTicks) {
+		t.Fatalf("JVM never reached startup handshake: %s", stderr.String())
+	}
+	if err := first.AllowProcess(2, pid, startTicks); err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(stdout)
+	if !scanner.Scan() || scanner.Text() != "first" {
+		t.Fatalf("first replacement: result=%q err=%v stderr=%s",
+			scanner.Text(), scanner.Err(), stderr.String())
+	}
+
+	first.mu.Lock()
+	var firstSession *session
+	for candidate := range first.sessions {
+		if candidate.pid == pid && candidate.startTicks == startTicks {
+			firstSession = candidate
+			break
+		}
+	}
+	first.mu.Unlock()
+	if firstSession == nil {
+		t.Fatal("first controller has no JVM session")
+	}
+	if err := firstSession.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stopFirst()
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+
+	second := NewServer(path, nil)
+	if err := second.SetPolicy(newPolicy(secondBytes)); err != nil {
+		t.Fatal(err)
+	}
+	secondCtx, stopSecond := context.WithCancel(ctx)
+	defer stopSecond()
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- second.Listen(secondCtx) }()
+	if err := second.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.AllowProcess(2, pid, startTicks); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		second.mu.Lock()
+		var current *session
+		for candidate := range second.sessions {
+			if candidate.pid == pid && candidate.startTicks == startTicks {
+				current = candidate
+				break
+			}
+		}
+		second.mu.Unlock()
+		if current != nil {
+			current.mu.Lock()
+			applied := current.applied[2]
+			current.mu.Unlock()
+			if applied {
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("replacement controller did not apply its policy: %s", stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := stdin.Write([]byte{'\n'}); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() || scanner.Text() != "second" {
+		t.Fatalf("replacement after reconnect: result=%q err=%v stderr=%s",
+			scanner.Text(), scanner.Err(), stderr.String())
+	}
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("JVM failed: %v %s", err, stderr.String())
+	}
+	stopSecond()
+	if err := <-secondDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func compilePatchFixture(t *testing.T, javac, value string) (string, []byte) {
 	t.Helper()
 	dir := t.TempDir()
