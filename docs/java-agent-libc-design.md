@@ -5,6 +5,14 @@
 
 ## Compatibility target
 
+OpenJDK is the Java source project. Eclipse Temurin, Amazon Corretto, and
+Linux packages named `openjdk-17` are different builds of that source. Each
+binary's C library requirement comes from its build environment. Upstream
+OpenJDK's [build guide](https://github.com/openjdk/jdk17u/blob/master/doc/building.md)
+describes using an older glibc sysroot specifically to produce binaries that
+run on older Linux systems. OpenJDK therefore has build requirements, while
+the runtime minimum depends on the particular binary.
+
 The supported target is a **JVM binary**, not a container distribution name.
 The native JVMTI agent must match the JVM process architecture and C library.
 Its required glibc symbols must be available in that process. Tetragon need
