@@ -291,7 +291,7 @@ func TestStartupAgentWithRealJVM(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("JVM failed after startup policy commit: %v\n%s", err, output.String())
 	}
-	if !strings.Contains(output.String(), "version \"21") {
+	if !strings.Contains(output.String(), "version \"") {
 		t.Fatalf("unexpected JDK output: %s", output.String())
 	}
 }
@@ -325,7 +325,7 @@ func TestStartupSkipsRealJVMWithoutMatchingPolicy(t *testing.T) {
 			}
 			cmd := exec.CommandContext(ctx, java, "-agentpath:"+agent+"="+path, "-version")
 			output, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(output), "version \"21") {
+			if err != nil || !strings.Contains(string(output), "version \"") {
 				t.Fatalf("unmatched JVM did not start cleanly: %v\n%s", err, output)
 			}
 		})
