@@ -5,15 +5,6 @@
 
 ## Compatibility target
 
-OpenJDK publishes source and [downloadable JDK binaries](https://jdk.java.net/).
-Eclipse Temurin, Amazon Corretto, and Linux packages named `openjdk-17` are
-other builds of OpenJDK. Each binary, including one from `jdk.java.net`, has
-C library requirements determined by how it was built. OpenJDK's
-[build guide](https://github.com/openjdk/jdk17u/blob/master/doc/building.md)
-describes using an older glibc sysroot specifically to produce binaries that
-run on older Linux systems. There is no single runtime glibc minimum that
-applies to every OpenJDK binary.
-
 The supported target is a **JVM binary**, not a container distribution name.
 The native JVMTI agent must match the JVM process architecture and C library.
 Its required glibc symbols must be available in that process. Tetragon need
@@ -22,7 +13,6 @@ single libc minimum for all Java releases and vendors:
 
 | Published JVM build or target | Linux libc baseline |
 | --- | --- |
-| OpenJDK binaries from `jdk.java.net` | Check the specific release and architecture |
 | Temurin 17, x64 | glibc 2.12 build environment |
 | Temurin 20+, x64 | glibc 2.17 build environment |
 | Temurin, aarch64 | glibc 2.17 build environment |
