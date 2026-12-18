@@ -1,0 +1,92 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright Authors of Tetragon -->
+
+# Java agent attachment status
+
+This document describes the Java attachment code on the development branch.
+It is a review aid, not a claim that every JVM or container image is covered.
+
+## Startup attachment
+
+The Helm `rthooks.javaAgent.namespaces` setting opts selected namespaces into
+NRI startup injection. The runtime hook mounts the Agent-published native
+library and control socket at `/run/tetragon-java` and appends `-agentpath`
+to `JAVA_TOOL_OPTIONS`. A shell wrapper that inherits the environment passes
+the option to Java without needing its executable to be visible to NRI.
+
+`Agent_OnLoad` connects to the Agent before application classes run. The
+Agent checks the peer PID and process start time, chooses authorized policies,
+sends a shared ring descriptor, installs hooks and patches, and then sends
+`START_READY`. An unmatched JVM receives `START_SKIP`. If the native agent
+can load but its controller is absent or the handshake fails or times out,
+it disables its callbacks and returns control so the JVM can start. The
+controller must still report the resulting loss of coverage; a running JVM
+is not evidence that the agent attached successfully.
+
+NRI skips injection when the source library or socket is missing or the
+source directory is mounted `noexec`. It logs this failure and does not block
+container creation. The Agent's Helm DaemonSet and NRI hook mount the same
+host directory, including when `hostDir` is customized.
+
+## Live Attach and reconnect
+
+The Java sensor scans processes matching a policy. A JVM that missed startup
+injection can receive the native library through HotSpot Attach. The Agent
+stages a separate executable file in the target's `/tmp`, opens a one-use
+Unix socket there, and authenticates the connecting JVM by PID and process
+start time. Attach can fail when disabled by JVM settings or when staging or
+execution in the target mount namespace is unavailable. The JVM continues
+running, but startup class observations cannot be recovered by live Attach.
+
+The native agent remains mapped after an Agent restart. Its control thread
+retries the stable socket path. A replacement Agent sends a new ring and
+policy snapshot. Method hooks are removed on disconnect and can be installed
+again after reconnect. A replacement patch can match a previously patched
+class against the stored original bytes. Connection attempts use nonblocking
+Unix sockets so a full accept queue cannot pin the reconnect thread in
+`connect()`.
+
+The trust backend currently enrolls only during startup. Source evidence for
+classes loaded before a controller restart cannot be reconstructed from a
+new ring. Trust policy reconnect behavior and the required coverage signal
+need a release decision. A reconnecting JVM must not be reported as having
+restored class trust merely because its control socket is connected.
+
+## Java class patches
+
+Policies carry class bytes and SHA-256 selectors. The Agent validates the
+internal class name, class-file identity, Java feature version, and declared
+replacement digest. The native agent applies a selected replacement in
+`ClassFileLoadHook`; for an already loaded class it calls JVMTI
+`RetransformClasses`. Retransformation can reject an unmodifiable class or a
+replacement that changes its schema. No object serialization or new
+classloader is involved; existing objects remain in that JVM.
+
+Removing a patch policy removes its rules for future transformations, but
+does not currently reverse bytes already installed in a loaded class. A
+controller restart also does not imply rollback. Patch lifetime and rollback
+failure reporting need an explicit release contract.
+
+## Coverage limits to settle before release
+
+- The image currently builds the `.so` on Ubuntu 24.04. A glibc 2.31 lab
+  image rejected a library built on that base before `Agent_OnLoad` ran, so
+  the native fail-open path could not protect JVM startup. The minimum glibc
+  version and any musl delivery path need to be chosen and tested.
+- The NRI adjustment does not expose the container root filesystem for a
+  reliable libc preflight. Mount policy can also make the target bind mount
+  `noexec` even when the host source passes its check.
+- Startup and live Attach are distinct coverage states. A live-attached JVM
+  has already loaded classes before observation began.
+- The current lab matrix covers Temurin JDK 17 through 27 on one Linux worker,
+  plus selected Kubernetes cases. It does not cover every vendor, libc,
+  architecture, JVM option, or mount layout.
+
+## Code and test entry points
+
+- NRI adjustment: `contrib/tetragon-rthooks/cmd/setup/nri.go`
+- Java sensor and live Attach: `pkg/sensors/java/java_linux.go`
+- Agent control protocol: `pkg/javaagent/server_linux.go`
+- Native JVMTI lifecycle: `pkg/javaattach/agent/jvmti_agent.c`
+- Real JVM patch and reconnect tests: `pkg/javaagent/patch_integration_linux_test.go`
+- Real live Attach test: `pkg/sensors/java/live_attach_lab_linux_test.go`
