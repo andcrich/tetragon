@@ -254,12 +254,18 @@ func TestRealJVMPatchReconnect(t *testing.T) {
 	if firstSession == nil {
 		t.Fatal("first controller has no JVM session")
 	}
-	if err := firstSession.conn.Close(); err != nil {
-		t.Fatal(err)
-	}
 	stopFirst()
 	if err := <-firstDone; err != nil {
 		t.Fatal(err)
+	}
+	if err := firstSession.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for first.HasSession(pid, startTicks) {
+		if ctx.Err() != nil {
+			t.Fatalf("first controller did not release its JVM session: %s", stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	second := NewServer(path, nil)
