@@ -3278,16 +3278,13 @@ static void *control_thread(void *unused)
 	}
 }
 
-static int connect_control(const char *path, int startup)
+static int connect_control(const char *path)
 {
 	if (!path ||
 	    strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path))
 		return -1;
-	/* A full accept queue must not block a JVM in Agent_OnLoad. */
-	int flags = SOCK_SEQPACKET | SOCK_CLOEXEC;
-	if (startup)
-		flags |= SOCK_NONBLOCK;
-	int fd = socket(AF_UNIX, flags, 0);
+	/* A full accept queue must not block startup or the reconnect worker. */
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	if (fd < 0)
 		return -1;
 	struct sockaddr_un addr = {.sun_family = AF_UNIX};
@@ -3296,12 +3293,10 @@ static int connect_control(const char *path, int startup)
 		close(fd);
 		return -1;
 	}
-	if (startup) {
-		int current = fcntl(fd, F_GETFL);
-		if (current < 0 || fcntl(fd, F_SETFL, current & ~O_NONBLOCK) != 0) {
-			close(fd);
-			return -1;
-		}
+	int current = fcntl(fd, F_GETFL);
+	if (current < 0 || fcntl(fd, F_SETFL, current & ~O_NONBLOCK) != 0) {
+		close(fd);
+		return -1;
 	}
 	return fd;
 }
@@ -3311,7 +3306,7 @@ static int connect_control(const char *path, int startup)
 // a second time. The new controller sends a fresh ring and policy snapshot.
 static int reconnect_control(void)
 {
-	int fd = connect_control(g_control_path, 0);
+	int fd = connect_control(g_control_path);
 	if (fd < 0)
 		return -1;
 	struct timeval timeout = {.tv_sec = 10};
@@ -3561,7 +3556,7 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	    JVMTI_ERROR_NONE)
 		g_gc_events_available =
 		    potential.can_generate_garbage_collection_events != 0;
-	int control_fd = connect_control(options, startup);
+	int control_fd = connect_control(options);
 	if (control_fd < 0) {
 		fprintf(stderr, "tetragon-jvmti: connect failed for %s: %s\n",
 			options, strerror(errno));
