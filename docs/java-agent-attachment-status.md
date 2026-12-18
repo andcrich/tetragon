@@ -67,8 +67,19 @@ classloader is involved; existing objects remain in that JVM.
 
 Removing a patch policy removes its rules for future transformations, but
 does not currently reverse bytes already installed in a loaded class. A
-controller restart also does not imply rollback. Patch lifetime and rollback
-failure reporting need an explicit release contract.
+controller restart also does not imply rollback. The same class remains
+patched, while a later definition under another classloader may load without
+the patch. The native agent retains replacement bytes by loaded class
+identity so later retransformation of that class can keep the patch.
+
+The [JVMTI retransformation contract](https://docs.oracle.com/en/java/javase/24/docs/specs/jvmti.html#retransform-classes)
+can retransform a loaded class from the JVM's baseline bytes, so an
+explicit rollback is possible in principle. This implementation does not
+currently request that reverse retransformation or report its per-class
+failures. Even a successful rollback would affect new method invocations;
+active frames can keep running the former method body, and field values and
+prior side effects remain. Patch lifetime and rollback failure reporting
+need an explicit release contract.
 
 ## Coverage limits to settle before release
 
