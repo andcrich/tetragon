@@ -29,18 +29,36 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     make VERSION=$TETRAGON_VERSION TARGET_ARCH=$TARGETARCH tetragon tetra
 
-# Build the native JVMTI agent with the target architecture's C toolchain.
-FROM --platform=$BUILDPLATFORM ubuntu:20.04 AS java-agent-builder
+# JDK headers are independent of the C library used to build the JVMTI agent.
+# Keep this stage on amd64: the arm64 agent is cross-compiled below.
+FROM --platform=linux/amd64 ubuntu:20.04 AS java-agent-headers
+RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless
+
+# aarch64 glibc starts at 2.17, which the Ubuntu 20.04 cross toolchain targets.
+FROM java-agent-headers AS java-agent-builder-arm64
 WORKDIR /src/tetragon
-ARG TARGETARCH
-RUN apt-get update && apt-get install -y openjdk-17-jdk-headless gcc make libc6-dev gcc-aarch64-linux-gnu
+RUN apt-get update && apt-get install -y --no-install-recommends make gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross
 COPY jvmti ./jvmti
 COPY pkg/javaattach/agent ./pkg/javaattach/agent
-RUN if [ "$TARGETARCH" = "arm64" ]; then \
-      make -C pkg/javaattach/agent CC=aarch64-linux-gnu-gcc; \
-    else \
-      make -C pkg/javaattach/agent CC=gcc; \
-    fi
+RUN make -C pkg/javaattach/agent CC=aarch64-linux-gnu-gcc && \
+    max=$(aarch64-linux-gnu-readelf --version-info pkg/javaattach/agent/tetragon-jvmti.so | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1) && \
+    test -n "$max" && \
+    test "$(printf '%s\n%s\n' "$max" GLIBC_2.17 | sort -Vu | tail -1)" = GLIBC_2.17
+
+# Build x64 against a glibc 2.12 sysroot. Before glibc 2.17,
+# clock_gettime is supplied by librt rather than libc.
+FROM --platform=linux/amd64 quay.io/pypa/manylinux2010_x86_64@sha256:3b5eb5ab9bc73b93740ae4eda9962078951cd3bb7efe837b770360e78c7366fb AS java-agent-builder-amd64
+WORKDIR /src/tetragon
+COPY --from=java-agent-headers /usr/lib/jvm/java-17-openjdk-amd64/include /opt/jdk17/include
+COPY jvmti ./jvmti
+COPY pkg/javaattach/agent ./pkg/javaattach/agent
+RUN make -C pkg/javaattach/agent JAVA_HOME=/opt/jdk17 CC=gcc LDFLAGS="-shared -pthread -lrt" && \
+    max=$(readelf --version-info pkg/javaattach/agent/tetragon-jvmti.so | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1) && \
+    test -n "$max" && \
+    test "$(printf '%s\n%s\n' "$max" GLIBC_2.12 | sort -Vu | tail -1)" = GLIBC_2.12
+
+# Select the architecture's native library without copying both into the image.
+FROM java-agent-builder-${TARGETARCH} AS java-agent-builder
 
 # Third builder (cross-)compile a stripped gops
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS gops

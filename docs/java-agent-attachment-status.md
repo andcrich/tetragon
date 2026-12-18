@@ -38,13 +38,18 @@ The previous Ubuntu 24.04-built library required symbols through
 JDK 17 rejected it with `GLIBC_2.33 not found` before `Agent_OnLoad`; the JVM
 did not start. Code inside the native agent cannot fail open at that point.
 
-The Dockerfile now builds the native library on Ubuntu 20.04 with JDK 17
-headers. In the lab, the exact package set built the current source for
-amd64 and arm64; both artifacts require no symbol newer than `GLIBC_2.17`.
-The amd64 artifact loaded and Java exited normally with JDK 17 in the glibc
-2.31 container when the controller socket was absent. A separate build of
-the same source loaded with JDK 17, 21, and 27 there. An actual glibc 2.17
-runtime and an arm64 JVM remain untested.
+The Dockerfile now builds the amd64 library against the pinned glibc 2.12
+manylinux2010 build image and links `librt` for `clock_gettime`. Its JDK 17
+headers come from a separate Ubuntu 20.04 stage. BuildKit produced an amd64
+artifact with no glibc symbol newer than `GLIBC_2.3.2`. The same source built
+in that build image passed the real JVM patch and reconnect tests in a glibc
+2.12 container with official OpenJDK 17 through 27. The exact Dockerfile
+artifact passed those tests with OpenJDK 17 and 27. These tests ran on a
+modern lab kernel; they do not establish support for old kernels.
+
+The arm64 Dockerfile stage still cross-compiles on Ubuntu 20.04. BuildKit
+produced an arm64 artifact with no glibc symbol newer than `GLIBC_2.17`.
+An arm64 JVM runtime test remains outstanding.
 
 Building against an older glibc can set a lower glibc support floor, subject
 to a symbol check and real JVM tests. It does not make the library compatible
@@ -108,10 +113,10 @@ need an explicit release contract.
 
 ## Coverage limits to settle before release
 
-- The older-glibc build loads on glibc 2.31, but the minimum supported glibc
-  version still needs a real runtime test. A musl-based JVM needs a separately
-  built and selected native library; an older glibc build alone does not
-  solve that ABI difference.
+- The amd64 library passed real JVM patch and reconnect tests on glibc 2.12.
+  The arm64 library has a symbol check but no arm64 runtime test. A musl-based
+  JVM needs a separately built and selected native library; an older glibc
+  build alone does not solve that ABI difference.
 - The NRI adjustment does not expose the container root filesystem for a
   reliable libc preflight. Mount policy can also make the target bind mount
   `noexec` even when the host source passes its check.

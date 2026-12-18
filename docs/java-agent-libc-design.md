@@ -27,12 +27,12 @@ These are vendor-specific baselines, not a promise that every old operating
 system is in Tetragon's support scope. The 1.20.2 support matrix must name
 JVM version, vendor, architecture, libc family, and minimum libc version.
 
-The current Ubuntu 20.04 native build requires at most `GLIBC_2.17` on amd64
-and arm64. On amd64, `clock_gettime@GLIBC_2.17` sets that floor; earlier glibc
-provided it through `librt`. Thus this build would exclude glibc 2.12 x64
-JDK 17 environments that Temurin and Corretto target. If those are in scope,
-we need a legacy glibc build or an equivalent verified symbol strategy and
-an actual glibc 2.12 JVM test. [clock_gettime history](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
+The Dockerfile now builds amd64 against a pinned glibc 2.12 sysroot and links
+`librt`, which provided `clock_gettime` before glibc 2.17. Its highest
+required glibc symbol is `GLIBC_2.3.2`. A real glibc 2.12 container passed
+patch and reconnect tests with official OpenJDK 17 through 27; the exact
+Dockerfile artifact passed with 17 and 27. The arm64 cross-build still targets
+glibc 2.17 and has not run on an arm64 JVM. [clock_gettime history](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
 
 ## Automatic selection at JVM startup
 
@@ -86,9 +86,8 @@ bootstrap probe alone.
 
 ## Work required before enabling both libc families
 
-- Define the 1.20.2 JVM support matrix, including whether glibc 2.12 x64
-  JDK 17 images are in scope. Build in an appropriate sysroot and gate the
-  maximum required GLIBC symbol version per architecture.
+- Define the 1.20.2 JVM support matrix and run the arm64 library on an arm64
+  JVM. Keep the Dockerfile's GLIBC symbol ceiling checks for both architectures.
 - Find and fix the musl loaded-class retransformation crash and reconnect
   failure. Re-run startup, live Attach, hooks, patches, inventory, and trust
   tests on both libc families and supported JDK releases.
