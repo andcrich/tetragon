@@ -96,6 +96,16 @@ func TestContainsArgs(t *testing.T) {
 	require.True(t, containsArgs(cmdline, nil))
 }
 
+func TestStartupAgentDetection(t *testing.T) {
+	require.True(t, hasStartupAgentOption([]byte("PATH=/usr/bin\x00JAVA_TOOL_OPTIONS=-Xmx64m -agentpath:/run/tetragon-java/tetragon-jvmti.so=/run/tetragon-java/java.sock\x00")))
+	require.False(t, hasStartupAgentOption([]byte("JAVA_TOOL_OPTIONS=-Xmx64m\x00OTHER=-agentpath:/run/tetragon-java/tetragon-jvmti.so=/run/tetragon-java/java.sock\x00")))
+	require.False(t, hasStartupAgentOption([]byte("JAVA_TOOL_OPTIONS=-Xmx64m\x00")))
+	require.True(t, hasAgentMapping([]byte("7f00-7f10 r-xp 0000 00:01 1 /run/tetragon-java/tetragon-jvmti.so\n")))
+	require.True(t, hasAgentMapping([]byte("7f00-7f10 r-xp 0000 00:01 1 /tmp/.tetragon-jvmti-1234.so (deleted)\n")))
+	require.False(t, hasAgentMapping([]byte("7f00-7f10 r--p 0000 00:01 1 /tmp/.tetragon-jvmti-1234.so (deleted)\n")))
+	require.False(t, hasAgentMapping([]byte("7f00-7f10 r-xp 0000 00:01 1 /opt/java/lib/server/libjvm.so\n")))
+}
+
 func TestJavaSensorUnloadUnloadsEmbeddedSensor(t *testing.T) {
 	base := &sensors.Sensor{
 		Name:            "java-test",

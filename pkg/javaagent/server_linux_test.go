@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -77,6 +79,61 @@ func TestStartupSkipsJVMWithoutMatchingPolicy(t *testing.T) {
 				t.Fatal("unmatched JVM acquired a session")
 			}
 		})
+	}
+}
+
+func TestTargetListener(t *testing.T) {
+	pid := os.Getpid()
+	startTicks, err := processStartTicks(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer("", nil)
+	targetPath, cleanup, err := server.ListenTarget(pid, startTicks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostPath := filepath.Join("/proc", strconv.Itoa(pid), "root", targetPath)
+	dir := filepath.Dir(hostPath)
+	defer func() {
+		_ = os.Chmod(dir, 0711)
+		_ = os.Remove(dir)
+	}()
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, ok := dirInfo.Sys().(*syscall.Stat_t)
+	if !dirInfo.IsDir() || !ok || owner.Uid != uint32(os.Geteuid()) || dirInfo.Mode().Perm() != 0711 {
+		t.Fatalf("unsafe target control directory: %v", dirInfo)
+	}
+	info, err := os.Lstat(hostPath)
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("target listener is not a socket: info=%v err=%v", info, err)
+	}
+	conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: targetPath, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	cleanup()
+	if _, err := os.Lstat(hostPath); !os.IsNotExist(err) {
+		t.Fatalf("target listener was not removed: %v", err)
+	}
+	again, cleanupAgain, err := server.ListenTarget(pid, startTicks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != targetPath {
+		t.Fatalf("reconnect path changed from %q to %q", targetPath, again)
+	}
+	cleanupAgain()
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if _, closeSocket, err := server.ListenTarget(pid, startTicks); err == nil {
+		closeSocket()
+		t.Fatal("accepted a writable control directory")
 	}
 }
 

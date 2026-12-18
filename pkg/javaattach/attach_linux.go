@@ -7,11 +7,13 @@ package javaattach
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,6 +22,26 @@ import (
 )
 
 const attachTimeout = 10 * time.Second
+
+const attachHelperArg = "_tetragon_java_attach_helper"
+
+// nsenter runs a copy of this executable in the JVM's user namespace. Keep
+// the helper in this package so both the Agent and the lab test binary can
+// perform the same Attach operation without a separate installed program.
+func init() {
+	if len(os.Args) != 5 || os.Args[1] != attachHelperArg {
+		return
+	}
+	pid, err := strconv.Atoi(os.Args[2])
+	if err == nil {
+		err = loadNativeAgentDirect(pid, os.Args[3], os.Args[4])
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
 
 // LoadNativeAgent asks a HotSpot VM to load a native JVMTI agent through its
 // Unix-domain Attach listener. The library and its options must be visible in
@@ -37,6 +59,81 @@ func LoadNativeAgent(pid int, libraryPath, options string) error {
 	if len(libraryPath) > 1024 || len(options) > 1024 {
 		return errors.New("Attach argument exceeds HotSpot's 1024-byte limit")
 	}
+	selfNS, err := os.Readlink("/proc/self/ns/user")
+	if err != nil {
+		return fmt.Errorf("read Agent user namespace: %w", err)
+	}
+	targetNS, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "ns/user"))
+	if err != nil {
+		return fmt.Errorf("read JVM user namespace: %w", err)
+	}
+	if selfNS != targetNS {
+		return loadNativeAgentInUserNS(pid, libraryPath, options)
+	}
+	return loadNativeAgentDirect(pid, libraryPath, options)
+}
+
+func loadNativeAgentInUserNS(pid int, libraryPath, options string) error {
+	proc := filepath.Join("/proc", strconv.Itoa(pid))
+	info, err := os.Stat(proc)
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("cannot determine JVM owner")
+	}
+	uid, err := mappedNamespaceID(filepath.Join(proc, "uid_map"), uint64(owner.Uid))
+	if err != nil {
+		return fmt.Errorf("resolve JVM namespace UID: %w", err)
+	}
+	gid, err := mappedNamespaceID(filepath.Join(proc, "gid_map"), uint64(owner.Gid))
+	if err != nil {
+		return fmt.Errorf("resolve JVM namespace GID: %w", err)
+	}
+	nsenter, err := exec.LookPath("nsenter")
+	if err != nil {
+		return fmt.Errorf("Attach to shifted user namespace requires nsenter: %w", err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, nsenter,
+		"-U"+filepath.Join(proc, "ns/user"),
+		"-S", strconv.FormatUint(uid, 10),
+		"-G", strconv.FormatUint(gid, 10),
+		executable, attachHelperArg, strconv.Itoa(pid), libraryPath, options)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("Attach in JVM user namespace: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func mappedNamespaceID(path string, hostID uint64) (uint64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			continue
+		}
+		inside, a := strconv.ParseUint(fields[0], 10, 64)
+		host, b := strconv.ParseUint(fields[1], 10, 64)
+		length, c := strconv.ParseUint(fields[2], 10, 64)
+		if a == nil && b == nil && c == nil && hostID >= host && hostID-host < length {
+			return inside + hostID - host, nil
+		}
+	}
+	return 0, fmt.Errorf("host ID %d is not mapped by %s", hostID, path)
+}
+
+func loadNativeAgentDirect(pid int, libraryPath, options string) error {
 
 	attachPID, err := namespacePID(pid)
 	if err != nil {
@@ -98,15 +195,28 @@ func loadRequest(conn net.Conn, libraryPath, options string) error {
 		return fmt.Errorf("invalid Attach status %q: %w", line, err)
 	}
 	message, _ := io.ReadAll(io.LimitReader(response, 4097))
+	return checkLoadResponse(status, string(message))
+}
+
+func checkLoadResponse(status int, message string) error {
 	if status != 0 {
 		return fmt.Errorf(
 			"HotSpot rejected JVMTI agent (status %d): %s",
 			status,
-			strings.TrimSpace(string(message)),
+			strings.TrimSpace(message),
 		)
 	}
-	if strings.Contains(strings.ToLower(string(message)), "return code: -1") {
-		return fmt.Errorf("JVMTI agent reported failure: %s", strings.TrimSpace(string(message)))
+	for _, line := range strings.Split(message, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(strings.ToLower(line), "was not loaded") {
+			return fmt.Errorf("JVMTI agent was not loaded: %s", strings.TrimSpace(message))
+		}
+		if value, ok := strings.CutPrefix(line, "return code: "); ok {
+			code, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || code != 0 {
+				return fmt.Errorf("JVMTI agent reported failure: %s", strings.TrimSpace(message))
+			}
+		}
 	}
 	return nil
 }

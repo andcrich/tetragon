@@ -139,6 +139,7 @@ static int g_ring_fd = -1;
 static void *g_ring_map = MAP_FAILED;
 static size_t g_ring_len;
 static struct tg_ring_hdr *g_ring;
+static char g_control_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static hook *g_hooks;
@@ -167,6 +168,7 @@ static _Thread_local uint32_t g_scope_depth;
 static int g_startup_initializing;
 static int g_trace_transforms;
 static int g_gc_events_available;
+static int g_frame_pop_available;
 static int g_input_locals_available;
 
 /* GC events run while the JVM is stopped. This marker makes no JNI or JVMTI
@@ -347,15 +349,19 @@ static void ring_notify(void)
 
 static int ring_write(uint32_t type, const void *payload, uint32_t payload_len)
 {
-	if (!g_ring)
+	pthread_mutex_lock(&g_ring_lock);
+	if (!g_ring) {
+		pthread_mutex_unlock(&g_ring_lock);
 		return -1;
+	}
 	uint64_t data_size = g_ring->data_size;
 	uint32_t length = (uint32_t)((sizeof(struct tg_rec_hdr) + payload_len +
 				      TG_REC_ALIGN - 1) &
 				     ~(TG_REC_ALIGN - 1));
-	if (length > data_size)
+	if (length > data_size) {
+		pthread_mutex_unlock(&g_ring_lock);
 		return -1;
-	pthread_mutex_lock(&g_ring_lock);
+	}
 	uint64_t prod = atomic_load_explicit(
 	    (_Atomic uint64_t *)&g_ring->producer_pos, memory_order_relaxed);
 	uint64_t cons = atomic_load_explicit(
@@ -394,8 +400,8 @@ static int ring_write(uint32_t type, const void *payload, uint32_t payload_len)
 			      memory_order_release);
 	atomic_store_explicit((_Atomic uint64_t *)&g_ring->producer_pos,
 			      prod + length, memory_order_release);
-	pthread_mutex_unlock(&g_ring_lock);
 	ring_notify();
+	pthread_mutex_unlock(&g_ring_lock);
 	return 0;
 }
 
@@ -2565,7 +2571,8 @@ static void JNICALL hook_enter(JNIEnv *jni, jclass klass, jlong key)
 		}
 	pthread_mutex_unlock(&g_lock);
 	if (known) {
-		scope_enter((uint64_t)key, loader_id, generation);
+		if (g_frame_pop_available)
+			scope_enter((uint64_t)key, loader_id, generation);
 		if (has_input) {
 			int result = input_rule_result(jni, &input, input_slot);
 			input_rule_action(jni, (uint64_t)key, ktime, tid,
@@ -3038,6 +3045,7 @@ static void cleanup_control_session(void)
 		free(m);
 	}
 	g_source_epoch++; /* queued claims belong to the closed control session */
+	pthread_mutex_lock(&g_ring_lock);
 	g_ring = NULL;
 	void *ring_map = g_ring_map;
 	size_t ring_len = g_ring_len;
@@ -3045,6 +3053,7 @@ static void cleanup_control_session(void)
 	g_ring_map = MAP_FAILED;
 	g_ring_len = 0;
 	g_ring_fd = -1;
+	pthread_mutex_unlock(&g_ring_lock);
 	int fd = g_sock;
 	g_sock = -1;
 	pthread_mutex_unlock(&g_lock);
@@ -3099,7 +3108,8 @@ static int handle_command(unsigned char *buf, size_t len)
 	int status = 0;
 	if (type == TG_MSG_HOOK_ADD) {
 		hook *h = parse_hook(p, n);
-		if (!h)
+		if (!h || (h->kind == TG_HOOK_SCOPE_ALL &&
+			   !g_frame_pop_available))
 			status = -1;
 		else {
 			pthread_mutex_lock(&g_lock);
@@ -3116,8 +3126,8 @@ static int handle_command(unsigned char *buf, size_t len)
 				h = NULL;
 			}
 			pthread_mutex_unlock(&g_lock);
-			free_hook(h);
 		}
+		free_hook(h);
 	} else if (type == TG_MSG_PATCH_ADD) {
 		patch_rule *r = parse_patch(p, n);
 		if (!r)
@@ -3221,6 +3231,8 @@ static int handle_command(unsigned char *buf, size_t len)
 			: status ? "invalid or unsupported command" : "");
 }
 
+static int reconnect_control(void);
+
 static void *control_thread(void *unused)
 {
 	(void)unused;
@@ -3231,28 +3243,33 @@ static void *control_thread(void *unused)
 	if ((*g_vm)->AttachCurrentThreadAsDaemon(g_vm, (void **)&jni, &args) !=
 	    JNI_OK)
 		return NULL;
-	unsigned char buf[TG_MSG_MAX_SIZE];
 	for (;;) {
-		size_t n = 0;
-		int fd = -1;
-		if (receive_packet(buf, sizeof(buf), &n, &fd) != 0) {
-			int saved_errno = errno;
-			fprintf(stderr, "tetragon-jvmti: control receive ended: %s (%d)\n",
-				strerror(saved_errno), saved_errno);
-			break;
+		unsigned char buf[TG_MSG_MAX_SIZE];
+		for (;;) {
+			size_t n = 0;
+			int fd = -1;
+			if (receive_packet(buf, sizeof(buf), &n, &fd) != 0) {
+				int saved_errno = errno;
+				fprintf(stderr, "tetragon-jvmti: control receive ended: %s (%d)\n",
+					strerror(saved_errno), saved_errno);
+				break;
+			}
+			if (fd >= 0)
+				close(fd);
+			if (handle_command(buf, n) != 0) {
+				fprintf(stderr,
+					"tetragon-jvmti: control command failed: type=%u\n",
+					(unsigned)rd16(buf));
+				break;
+			}
 		}
-		if (fd >= 0)
-			close(fd);
-		if (handle_command(buf, n) != 0) {
-			fprintf(stderr,
-				"tetragon-jvmti: control command failed: type=%u\n",
-				(unsigned)rd16(buf));
-			break;
+		cleanup_control_session();
+		while (reconnect_control() != 0) {
+			struct timespec delay = {.tv_sec = 1};
+			while (nanosleep(&delay, &delay) != 0 && errno == EINTR)
+				;
 		}
 	}
-	cleanup_control_session();
-	(*g_vm)->DetachCurrentThread(g_vm);
-	return NULL;
 }
 
 static int connect_control(const char *path)
@@ -3272,6 +3289,79 @@ static int connect_control(const char *path)
 	return fd;
 }
 
+// Re-establish only the transport. JVMTI capabilities, callbacks, and the
+// source worker belong to this already-loaded agent and must not be created
+// a second time. The new controller sends a fresh ring and policy snapshot.
+static int reconnect_control(void)
+{
+	int fd = connect_control(g_control_path);
+	if (fd < 0)
+		return -1;
+	struct timeval timeout = {.tv_sec = 10};
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+		       sizeof(timeout)) != 0)
+		goto fail;
+	pthread_mutex_lock(&g_lock);
+	g_sock = fd;
+	pthread_mutex_unlock(&g_lock);
+	char *vm_version = NULL;
+	(*g_jvmti)->GetSystemProperty(g_jvmti, "java.vm.version", &vm_version);
+	size_t version_len = vm_version ? strlen(vm_version) : 0;
+	if (version_len > 255)
+		version_len = 255;
+	unsigned char hello[14 + 255] = {0};
+	wr16(hello, TG_MSG_HELLO);
+	wr16(hello + 2, g_gc_events_available ? TG_HELLO_GC_EVENTS : 0);
+	wr32(hello + 8, TG_PROTO_VERSION);
+	wr16(hello + 12, (uint16_t)version_len);
+	if (version_len)
+		memcpy(hello + 14, vm_version, version_len);
+	if (vm_version)
+		(*g_jvmti)->Deallocate(g_jvmti, (unsigned char *)vm_version);
+	if (send(fd, hello, 14 + version_len, MSG_NOSIGNAL) !=
+	    (ssize_t)(14 + version_len))
+		goto fail;
+	unsigned char buf[TG_MSG_MAX_SIZE];
+	size_t n = 0;
+	int passed = -1;
+	if (receive_packet(buf, sizeof(buf), &n, &passed) != 0 ||
+	    n < 16 || rd16(buf) != TG_MSG_RING || passed < 0)
+		goto fail_passed;
+	size_t len = (size_t)rd64(buf + 8);
+	if (len < TG_RING_HDR_SIZE + 1024 || len > 64 * 1024 * 1024)
+		goto fail_passed;
+	void *map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
+			 passed, 0);
+	if (map == MAP_FAILED)
+		goto fail_passed;
+	struct tg_ring_hdr *ring = map;
+	if (ring->magic != TG_RING_MAGIC ||
+	    ring->version != TG_RING_VERSION ||
+	    ring->data_size != len - TG_RING_HDR_SIZE) {
+		munmap(map, len);
+		goto fail_passed;
+	}
+	pthread_mutex_lock(&g_ring_lock);
+	g_ring_map = map;
+	g_ring_len = len;
+	g_ring_fd = passed;
+	g_ring = ring;
+	pthread_mutex_unlock(&g_ring_lock);
+	struct timeval no_timeout = {0};
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &no_timeout,
+			 sizeof(no_timeout));
+	return 0;
+fail_passed:
+	if (passed >= 0)
+		close(passed);
+fail:
+	pthread_mutex_lock(&g_lock);
+	g_sock = -1;
+	pthread_mutex_unlock(&g_lock);
+	close(fd);
+	return -1;
+}
+
 static int request_capabilities(void)
 {
 	jvmtiCapabilities available = {0};
@@ -3284,7 +3374,6 @@ static int request_capabilities(void)
 	}
 	if (!available.can_generate_all_class_hook_events ||
 	    !available.can_retransform_classes ||
-	    !available.can_generate_frame_pop_events ||
 	    !available.can_tag_objects ||
 	    (g_gc_events_available &&
 	     !available.can_generate_garbage_collection_events)) {
@@ -3297,10 +3386,12 @@ static int request_capabilities(void)
 			available.can_tag_objects);
 		return -1;
 	}
+	g_frame_pop_available =
+	    available.can_generate_frame_pop_events != 0;
 	jvmtiCapabilities requested = {0};
 	requested.can_generate_all_class_hook_events = 1;
 	requested.can_retransform_classes = 1;
-	requested.can_generate_frame_pop_events = 1;
+	requested.can_generate_frame_pop_events = g_frame_pop_available;
 	requested.can_tag_objects = 1;
 	if (g_gc_events_available)
 		requested.can_generate_garbage_collection_events = 1;
@@ -3409,6 +3500,9 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	pthread_mutex_unlock(&g_lock);
 	if (already_attached)
 		return JNI_ERR;
+	if (strlen(options) >= sizeof(g_control_path))
+		return JNI_ERR;
+	strcpy(g_control_path, options);
 	if ((*vm)->GetEnv(vm, (void **)&g_jvmti, JVMTI_VERSION_1_2) != JNI_OK ||
 	    !g_jvmti) {
 		fprintf(stderr, "tetragon-jvmti: GetEnv failed\n");
@@ -3520,7 +3614,8 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 	jvmtiEventCallbacks callbacks = {0};
 	callbacks.ClassFileLoadHook = class_file_load_hook;
 	callbacks.ClassPrepare = class_prepare;
-	callbacks.FramePop = scope_frame_pop;
+	if (g_frame_pop_available)
+		callbacks.FramePop = scope_frame_pop;
 	if (g_gc_events_available) {
 		callbacks.GarbageCollectionStart = garbage_collection_start;
 		callbacks.GarbageCollectionFinish = garbage_collection_finish;
@@ -3549,13 +3644,15 @@ static jint initialize_agent(JavaVM *vm, char *options, int startup)
 			jerr);
 		return JNI_ERR;
 	}
-	jerr = (*g_jvmti)->SetEventNotificationMode(
-	    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_FRAME_POP, NULL);
-	if (jerr != JVMTI_ERROR_NONE) {
-		fprintf(stderr,
-			"tetragon-jvmti: enable frame pop hook failed %d\n",
-			jerr);
-		return JNI_ERR;
+	if (g_frame_pop_available) {
+		jerr = (*g_jvmti)->SetEventNotificationMode(
+		    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_FRAME_POP, NULL);
+		if (jerr != JVMTI_ERROR_NONE) {
+			fprintf(stderr,
+				"tetragon-jvmti: enable frame pop hook failed %d\n",
+				jerr);
+			return JNI_ERR;
+		}
 	}
 	if (g_gc_events_available) {
 		jerr = (*g_jvmti)->SetEventNotificationMode(

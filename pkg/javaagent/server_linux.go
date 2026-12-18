@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -358,6 +359,81 @@ func (s *Server) Listen(ctx context.Context) (err error) {
 		}
 		go s.handle(conn)
 	}
+}
+
+// ListenTarget makes a one-use control socket in a private directory in the
+// target JVM's /tmp. Its process-identity name lets a replacement Agent reopen
+// the same path after a restart. The directory prevents an unprivileged JVM
+// from replacing the controller socket while the Agent is restarting.
+func (s *Server) ListenTarget(pid int, startTicks uint64) (string, func(), error) {
+	if pid <= 1 {
+		return "", nil, fmt.Errorf("invalid JVM pid %d", pid)
+	}
+	dirName := fmt.Sprintf(".tetragon-java-%d-%x", pid, startTicks)
+	hostDir := filepath.Join("/proc", strconv.Itoa(pid), "root", "tmp", dirName)
+	if err := os.Mkdir(hostDir, 0711); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", nil, fmt.Errorf("create target Java control directory: %w", err)
+	}
+	info, err := os.Lstat(hostDir)
+	if err != nil {
+		return "", nil, err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok || owner.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0022 != 0 {
+		return "", nil, fmt.Errorf("target Java control directory %s has unsafe ownership or permissions", hostDir)
+	}
+	if err := os.Chmod(hostDir, 0711); err != nil {
+		return "", nil, err
+	}
+	hostPath := filepath.Join(hostDir, "java.sock")
+	if info, err := os.Lstat(hostPath); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return "", nil, fmt.Errorf("target Java control path %s is not a socket", hostPath)
+		}
+		if err := os.Remove(hostPath); err != nil {
+			return "", nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", nil, err
+	}
+	listener, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: hostPath, Net: "unixpacket"})
+	if err != nil {
+		return "", nil, fmt.Errorf("listen in JVM mount namespace: %w", err)
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := os.Chmod(hostPath, 0666); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(hostPath)
+		return "", nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = listener.SetDeadline(time.Now().Add(30 * time.Second))
+		for {
+			conn, err := listener.AcceptUnix()
+			if err != nil {
+				return
+			}
+			peer, peerErr := peerPID(conn)
+			current, identityErr := processStartTicks(pid)
+			if peerErr != nil || identityErr != nil || peer != pid || current != startTicks {
+				_ = conn.Close()
+				continue
+			}
+			go s.handle(conn)
+			return
+		}
+	}()
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			_ = listener.Close()
+			<-done
+			_ = os.Remove(hostPath)
+		})
+	}
+	return filepath.Join("/tmp", dirName, "java.sock"), cleanup, nil
 }
 
 func (s *Server) handle(conn *net.UnixConn) {

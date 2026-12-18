@@ -57,7 +57,6 @@ type javaSensor struct {
 	executables     map[string]struct{}
 	argsContain     []string
 	active          map[int]processIdentity
-	startup         map[int]uint64
 	lastAttempt     map[int]time.Time
 	trustTargets    *program.Map
 	trustClasses    *program.Map
@@ -472,7 +471,6 @@ func (policyHandler) PolicyHandler(
 		executables:     executables,
 		argsContain:     args,
 		active:          make(map[int]processIdentity),
-		startup:         make(map[int]uint64),
 		lastAttempt:     make(map[int]time.Time),
 		trustTargets:    trustTargets,
 		trustClasses:    trustClasses,
@@ -642,15 +640,13 @@ func (s *javaSensor) scan() error {
 		present[target.pid] = target.startTicks
 		current, ok := s.active[target.pid]
 		if ok && current.startTicks == target.startTicks {
-			if s.startup[target.pid] != target.startTicks ||
-				server.StartupPending(uint32(target.pid), target.startTicks) ||
+			if server.StartupPending(uint32(target.pid), target.startTicks) ||
 				server.HasSession(uint32(target.pid), target.startTicks) {
 				continue
 			}
 		}
 		if ok {
 			delete(s.active, target.pid)
-			delete(s.startup, target.pid)
 			server.RevokeProcess(s.policy.ID, uint32(target.pid), current.startTicks)
 			attachedMu.Lock()
 			if refs := attachedVMs[current]; refs <= 1 {
@@ -660,31 +656,114 @@ func (s *javaSensor) scan() error {
 			}
 			attachedMu.Unlock()
 		}
-		// A native startup agent must already have connected from Agent_OnLoad.
-		// Never invoke the live Attach API while that startup is blocked waiting
-		// for policy: it can deadlock and it misses earlier class definitions.
-		if !server.StartupPending(uint32(target.pid), target.startTicks) &&
-			!server.HasSession(uint32(target.pid), target.startTicks) {
+		// Enroll JVMs that connected through Agent_OnLoad, before considering
+		// live Attach. Attaching while Agent_OnLoad waits for policy can block
+		// the JVM and load a second copy of the agent.
+		if server.StartupPending(uint32(target.pid), target.startTicks) ||
+			server.HasSession(uint32(target.pid), target.startTicks) {
+			if last, ok := s.lastAttempt[target.pid]; ok && time.Since(last) < retryInterval {
+				continue
+			}
+			s.lastAttempt[target.pid] = time.Now()
+			if err := server.AllowProcess(s.policy.ID, uint32(target.pid), target.startTicks); err != nil {
+				if first == nil {
+					first = fmt.Errorf("apply Java policy to pid %d: %w", target.pid, err)
+				}
+				continue
+			}
+			attachedMu.Lock()
+			attachedVMs[target]++
+			attachedMu.Unlock()
+			s.active[target.pid] = target
+			delete(s.lastAttempt, target.pid)
 			continue
+		}
+		// A mapped agent may be initializing or reconnecting after the Agent
+		// restarted. Reauthorize it and reopen the same per-JVM socket used
+		// for live Attach. NRI startup agents use the shared directory mount.
+		startupRequested := startupAgentRequested(target.pid)
+		if agentMapped(target.pid) {
+			if last, ok := s.lastAttempt[target.pid]; ok && time.Since(last) < retryInterval {
+				continue
+			}
+			s.lastAttempt[target.pid] = time.Now()
+			if err := server.AllowProcess(s.policy.ID, uint32(target.pid), target.startTicks); err != nil {
+				if first == nil {
+					first = fmt.Errorf("authorize reconnecting JVM pid %d: %w", target.pid, err)
+				}
+				continue
+			}
+			attachedMu.Lock()
+			var closeSocket func()
+			var reconnectErr error
+			if !startupRequested && !server.HasSession(uint32(target.pid), target.startTicks) {
+				_, closeSocket, reconnectErr = server.ListenTarget(target.pid, target.startTicks)
+			}
+			if reconnectErr == nil && !server.HasSession(uint32(target.pid), target.startTicks) {
+				deadline := time.Now().Add(3 * time.Second)
+				for time.Now().Before(deadline) && !server.HasSession(uint32(target.pid), target.startTicks) {
+					time.Sleep(25 * time.Millisecond)
+				}
+			}
+			if closeSocket != nil {
+				closeSocket()
+			}
+			connected := server.HasSession(uint32(target.pid), target.startTicks)
+			if connected {
+				attachedVMs[target]++
+			}
+			attachedMu.Unlock()
+			if !connected {
+				server.RevokeProcess(s.policy.ID, uint32(target.pid), target.startTicks)
+				if first == nil {
+					first = fmt.Errorf("reconnect JVMTI agent for pid %d: %w", target.pid,
+						errors.Join(reconnectErr, errors.New("control session unavailable")))
+				}
+				continue
+			}
+			s.active[target.pid] = target
+			delete(s.lastAttempt, target.pid)
+			logger.GetLogger().Info("Java agent reconnected", "policy", s.Policy, "pid", target.pid)
+			continue
+		}
+		// NRI's startup option can be visible before the JVM maps the agent.
+		if startupRequested {
+			continue
+		}
+		if s.policy.Trust != nil {
+			continue // trust controls require enrollment before class loading
 		}
 		if last, ok := s.lastAttempt[target.pid]; ok && time.Since(last) < retryInterval {
 			continue
 		}
 		s.lastAttempt[target.pid] = time.Now()
-		if err := server.AllowProcess(s.policy.ID, uint32(target.pid), target.startTicks); err != nil && first == nil {
-			first = fmt.Errorf("apply Java policy to pid %d: %w", target.pid, err)
+		if err := server.AllowProcess(s.policy.ID, uint32(target.pid), target.startTicks); err != nil {
+			if first == nil {
+				first = fmt.Errorf("authorize Java policy for pid %d: %w", target.pid, err)
+			}
 			continue
 		}
+		attachedMu.Lock()
+		// Another policy may have enrolled this JVM while we waited.
 		if server.StartupPending(uint32(target.pid), target.startTicks) ||
-			server.HasSession(uint32(target.pid), target.startTicks) {
-			attachedMu.Lock()
-			attachedVMs[target]++
+			server.HasSession(uint32(target.pid), target.startTicks) ||
+			startupAgentRequested(target.pid) || agentMapped(target.pid) {
 			attachedMu.Unlock()
-			s.active[target.pid] = target
-			s.startup[target.pid] = target.startTicks
-			delete(s.lastAttempt, target.pid)
 			continue
 		}
+		if err := s.attach(target); err != nil {
+			attachedMu.Unlock()
+			server.RevokeProcess(s.policy.ID, uint32(target.pid), target.startTicks)
+			if first == nil {
+				first = fmt.Errorf("attach JVMTI agent to pid %d: %w", target.pid, err)
+			}
+			continue
+		}
+		attachedVMs[target]++
+		attachedMu.Unlock()
+		s.active[target.pid] = target
+		delete(s.lastAttempt, target.pid)
+		logger.GetLogger().Info("Java agent attached", "policy", s.Policy, "pid", target.pid)
 	}
 	for pid, target := range s.active {
 		if start, ok := present[pid]; ok && start == target.startTicks {
@@ -693,7 +772,6 @@ func (s *javaSensor) scan() error {
 		current, err := readProcessIdentity(pid)
 		if err != nil || current.startTicks != target.startTicks {
 			delete(s.active, pid)
-			delete(s.startup, pid)
 			server.RevokeProcess(s.policy.ID, uint32(pid), target.startTicks)
 			attachedMu.Lock()
 			if refs := attachedVMs[target]; refs <= 1 {
@@ -705,6 +783,42 @@ func (s *javaSensor) scan() error {
 		}
 	}
 	return first
+}
+
+// startupAgentRequested catches a JVM before its NRI-injected agent has
+// connected. The option belongs to the exec environment, not to the wrapper
+// that may have launched the JVM.
+func startupAgentRequested(pid int) bool {
+	env, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+	return err == nil && hasStartupAgentOption(env)
+}
+
+func hasStartupAgentOption(env []byte) bool {
+	const option = "-agentpath:/run/tetragon-java/tetragon-jvmti.so="
+	for _, entry := range bytes.Split(env, []byte{0}) {
+		if value, ok := bytes.CutPrefix(entry, []byte("JAVA_TOOL_OPTIONS=")); ok {
+			return bytes.Contains(value, []byte(option))
+		}
+	}
+	return false
+}
+
+// agentMapped also catches a startup agent that lost its control session.
+// Another live Attach would create a second JVMTI agent in that JVM.
+func agentMapped(pid int) bool {
+	maps, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "maps"))
+	return err == nil && hasAgentMapping(maps)
+}
+
+func hasAgentMapping(maps []byte) bool {
+	for _, line := range bytes.Split(maps, []byte{'\n'}) {
+		fields := bytes.Fields(line)
+		if len(fields) >= 6 && bytes.IndexByte(fields[1], 'x') >= 0 &&
+			bytes.Contains(fields[5], []byte("tetragon-jvmti")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *javaSensor) attach(target processIdentity) error {
@@ -725,11 +839,27 @@ func (s *javaSensor) attach(target processIdentity) error {
 		return err
 	}
 	defer os.Remove(path)
-	return javaattach.LoadNativeAgent(
+	socketPath, closeSocket, err := ensureServer().ListenTarget(target.pid, target.startTicks)
+	if err != nil {
+		return err
+	}
+	defer closeSocket()
+	if err := javaattach.LoadNativeAgent(
 		target.pid,
 		filepath.Join("/tmp", filepath.Base(path)),
-		optionSocketPath(),
-	)
+		socketPath,
+	); err != nil {
+		return err
+	}
+	server := ensureServer()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if server.HasSession(uint32(target.pid), target.startTicks) {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return errors.New("JVMTI Attach completed without a control session")
 }
 
 // stageAgentFile gives each attachment its own inode. A predictable stale
@@ -792,7 +922,6 @@ func (s *javaSensor) unload(removePolicy func(uint32) error) error {
 		}
 		attachedMu.Unlock()
 		clear(s.active)
-		clear(s.startup)
 		clear(s.lastAttempt)
 		s.mu.Unlock()
 	} else if !s.Loaded {
