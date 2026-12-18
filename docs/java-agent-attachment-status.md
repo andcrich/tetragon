@@ -30,6 +30,9 @@ host directory, including when `hostDir` is customized.
 
 ## Native libc compatibility
 
+See [native agent libc compatibility](java-agent-libc-design.md) for the
+automatic selection design, JVM vendor baselines, and musl lab findings.
+
 The previous Ubuntu 24.04-built library required symbols through
 `GLIBC_2.34`. In a disposable Ubuntu 20.04 container (glibc 2.31), a real
 JDK 17 rejected it with `GLIBC_2.33 not found` before `Agent_OnLoad`; the JVM
