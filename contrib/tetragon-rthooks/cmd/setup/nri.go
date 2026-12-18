@@ -101,16 +101,15 @@ func (p *plugin) addJavaAgent(adjust *api.ContainerAdjustment, pod *api.PodSandb
 			break
 		}
 	}
-	if strings.Contains(current, option) {
-		return fmt.Errorf("Java agent startup option is already present")
-	}
 	adjust.AddMount(&api.Mount{
 		Destination: javaAgentContainerDir,
 		Type:        "bind",
 		Source:      p.conf.JavaAgentHostDir,
 		Options:     []string{"rbind", "ro"},
 	})
-	adjust.AddEnv("JAVA_TOOL_OPTIONS", strings.TrimSpace(current+" "+option))
+	if !strings.Contains(current, option) {
+		adjust.AddEnv("JAVA_TOOL_OPTIONS", strings.TrimSpace(current+" "+option))
+	}
 	return nil
 }
 

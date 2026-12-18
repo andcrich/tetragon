@@ -43,6 +43,15 @@ func TestJavaAgentRuntimeAdjustment(t *testing.T) {
 		!strings.HasPrefix(adjust.Env[0].Value, "-Xmx64m -agentpath:") {
 		t.Fatalf("unexpected adjustment: mounts=%v env=%v", adjust.Mounts, adjust.Env)
 	}
+	option := "-agentpath:" + javaAgentContainerDir + "/tetragon-jvmti.so=" + javaAgentContainerDir + "/java.sock"
+	alreadyConfigured := &api.Container{Env: []string{"JAVA_TOOL_OPTIONS=-Xmx64m " + option}}
+	duplicate := &api.ContainerAdjustment{}
+	if err := p.addJavaAgent(duplicate, &api.PodSandbox{Namespace: "java-demo"}, alreadyConfigured); err != nil {
+		t.Fatal(err)
+	}
+	if len(duplicate.Mounts) != 1 || duplicate.Mounts[0].Source != dir || len(duplicate.Env) != 0 {
+		t.Fatalf("existing Java option needs its mount without another option: mounts=%v env=%v", duplicate.Mounts, duplicate.Env)
+	}
 	if err := os.Remove(filepath.Join(dir, "tetragon-jvmti.so")); err != nil {
 		t.Fatal(err)
 	}
