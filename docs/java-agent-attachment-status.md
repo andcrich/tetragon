@@ -28,6 +28,23 @@ source directory is mounted `noexec`. It logs this failure and does not block
 container creation. The Agent's Helm DaemonSet and NRI hook mount the same
 host directory, including when `hostDir` is customized.
 
+## Native libc compatibility
+
+The current Ubuntu 24.04-built library requires symbols through
+`GLIBC_2.34`. In a disposable Ubuntu 20.04 container (glibc 2.31), a real
+JDK 17 rejected it with `GLIBC_2.33 not found` before `Agent_OnLoad`; the JVM
+did not start. Code inside the native agent cannot fail open at that point.
+An earlier prototype compiled against Ubuntu 20.04 headers required no
+symbol newer than `GLIBC_2.17` and loaded in the glibc 2.31 test container,
+but it was not the current release source or an actual glibc 2.17 test.
+
+Building against an older glibc can set a lower glibc support floor, subject
+to a symbol check and real JVM tests. It does not make the library compatible
+with a musl-based JVM. That needs a separate native build and a way to select
+the matching library before adding `-agentpath`. The NRI adjustment does not
+expose the container root filesystem, so image names or host libc cannot
+reliably choose the guest ABI.
+
 ## Live Attach and reconnect
 
 The Java sensor scans processes matching a policy. A JVM that missed startup
