@@ -106,6 +106,26 @@ func TestStartupAgentDetection(t *testing.T) {
 	require.False(t, hasAgentMapping([]byte("7f00-7f10 r-xp 0000 00:01 1 /opt/java/lib/server/libjvm.so\n")))
 }
 
+func TestTrustCoverageGapGraceAndConfirmation(t *testing.T) {
+	sensor := &javaSensor{Sensor: &sensors.Sensor{Policy: "trust-test"}}
+	target := processIdentity{pid: 12345, startTicks: 7}
+	sensor.noteTrustCoverageGap(target, false)
+	require.False(t, sensor.trustGaps[target].reported,
+		"a JVM still entering Agent_OnLoad must have time to connect")
+	sensor.noteTrustCoverageGap(target, true)
+	require.True(t, sensor.trustGaps[target].reported,
+		"a live session without startup enrollment has lost provenance")
+
+	later := processIdentity{pid: 12346, startTicks: 8}
+	sensor.noteTrustCoverageGap(later, false)
+	gap := sensor.trustGaps[later]
+	gap.since = time.Now().Add(-retryInterval)
+	sensor.trustGaps[later] = gap
+	sensor.noteTrustCoverageGap(later, false)
+	require.True(t, sensor.trustGaps[later].reported,
+		"a JVM without startup enrollment must report lost coverage")
+}
+
 func TestJavaSensorUnloadUnloadsEmbeddedSensor(t *testing.T) {
 	base := &sensors.Sensor{
 		Name:            "java-test",

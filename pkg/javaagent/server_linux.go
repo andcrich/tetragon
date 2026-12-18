@@ -78,6 +78,11 @@ type processKey struct {
 	startTicks uint64
 }
 
+// ErrTrustRequiresStartup means class-origin evidence was not collected from
+// the beginning of this JVM execution. Restart the JVM with startup injection
+// to enroll a trust policy.
+var ErrTrustRequiresStartup = errors.New("Java trust coverage lost; restart JVM with startup injection")
+
 type session struct {
 	server             *Server
 	conn               *net.UnixConn
@@ -173,26 +178,25 @@ func (s *Server) AllowProcess(policyID, pid uint32, startTicks uint64) error {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 	s.mu.Lock()
-	if s.authorized[pid] == nil {
-		s.authorized[pid] = make(map[uint32]uint64)
-	}
-	s.authorized[pid][policyID] = startTicks
-	var attached *session
 	policy, havePolicy := s.policies[policyID]
+	var attached *session
 	for c := range s.sessions {
 		if c.pid == pid && c.startTicks == startTicks {
 			attached = c
 			break
 		}
 	}
-	if attached != nil && havePolicy && policy.Trust != nil {
-		delete(s.authorized[pid], policyID)
-		if len(s.authorized[pid]) == 0 {
-			delete(s.authorized, pid)
+	if havePolicy && policy.Trust != nil {
+		_, startup := s.startup[processKey{pid: pid, startTicks: startTicks}]
+		if !startup || attached != nil {
+			s.mu.Unlock()
+			return ErrTrustRequiresStartup
 		}
-		s.mu.Unlock()
-		return errors.New("Java trust policy requires enrollment before a new JVM starts")
 	}
+	if s.authorized[pid] == nil {
+		s.authorized[pid] = make(map[uint32]uint64)
+	}
+	s.authorized[pid][policyID] = startTicks
 	s.mu.Unlock()
 	if attached != nil && havePolicy {
 		return attached.apply(policy)

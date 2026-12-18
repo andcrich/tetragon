@@ -48,6 +48,11 @@ type processIdentity struct {
 	startTicks uint64
 }
 
+type trustCoverageGap struct {
+	since    time.Time
+	reported bool
+}
+
 type javaSensor struct {
 	*sensors.Sensor
 	mu              sync.Mutex
@@ -58,6 +63,7 @@ type javaSensor struct {
 	argsContain     []string
 	active          map[int]processIdentity
 	lastAttempt     map[int]time.Time
+	trustGaps       map[processIdentity]trustCoverageGap
 	trustTargets    *program.Map
 	trustClasses    *program.Map
 	trustProof      *program.Map
@@ -472,6 +478,7 @@ func (policyHandler) PolicyHandler(
 		argsContain:     args,
 		active:          make(map[int]processIdentity),
 		lastAttempt:     make(map[int]time.Time),
+		trustGaps:       make(map[processIdentity]trustCoverageGap),
 		trustTargets:    trustTargets,
 		trustClasses:    trustClasses,
 		trustProof:      trustProof,
@@ -523,6 +530,7 @@ func (s *javaSensor) Load(bpfDir string) error {
 		s.stop = make(chan struct{})
 		s.done = make(chan struct{})
 		s.lastAttempt = make(map[int]time.Time)
+		s.trustGaps = make(map[processIdentity]trustCoverageGap)
 	}
 	s.mu.Unlock()
 	if s.agentEnabled {
@@ -641,7 +649,7 @@ func (s *javaSensor) scan() error {
 		current, ok := s.active[target.pid]
 		if ok && current.startTicks == target.startTicks {
 			if server.StartupPending(uint32(target.pid), target.startTicks) ||
-				server.HasSession(uint32(target.pid), target.startTicks) {
+				(s.policy.Trust == nil && server.HasSession(uint32(target.pid), target.startTicks)) {
 				continue
 			}
 		}
@@ -655,6 +663,17 @@ func (s *javaSensor) scan() error {
 				attachedVMs[current] = refs - 1
 			}
 			attachedMu.Unlock()
+		}
+		// A reconnect can restore hooks and patches, but it cannot recreate
+		// class-origin evidence from before this Agent instance started.
+		// Give a newly starting JVM time to send HelloStartup before reporting
+		// a gap. Do not authorize it here: doing so could arm trust late.
+		if s.policy.Trust != nil {
+			if !server.StartupPending(uint32(target.pid), target.startTicks) {
+				s.noteTrustCoverageGap(target, server.HasSession(uint32(target.pid), target.startTicks))
+				continue
+			}
+			delete(s.trustGaps, target)
 		}
 		// Enroll JVMs that connected through Agent_OnLoad, before considering
 		// live Attach. Attaching while Agent_OnLoad waits for policy can block
@@ -782,7 +801,31 @@ func (s *javaSensor) scan() error {
 			attachedMu.Unlock()
 		}
 	}
+	for target := range s.trustGaps {
+		if start, ok := present[target.pid]; !ok || start != target.startTicks {
+			delete(s.trustGaps, target)
+		}
+	}
 	return first
+}
+
+// noteTrustCoverageGap is called with s.mu held. A live session without a
+// startup handshake confirms the gap immediately; otherwise the grace period
+// avoids reporting a JVM that is still entering Agent_OnLoad.
+func (s *javaSensor) noteTrustCoverageGap(target processIdentity, confirmed bool) {
+	if s.trustGaps == nil {
+		s.trustGaps = make(map[processIdentity]trustCoverageGap)
+	}
+	gap, ok := s.trustGaps[target]
+	if !ok {
+		gap.since = time.Now()
+	}
+	if !gap.reported && (confirmed || time.Since(gap.since) >= retryInterval) {
+		logger.GetLogger().Warn("Java trust coverage lost; restart JVM with startup injection",
+			"policy", s.Policy, "pid", target.pid)
+		gap.reported = true
+	}
+	s.trustGaps[target] = gap
 }
 
 // startupAgentRequested catches a JVM before its NRI-injected agent has
@@ -923,6 +966,7 @@ func (s *javaSensor) unload(removePolicy func(uint32) error) error {
 		attachedMu.Unlock()
 		clear(s.active)
 		clear(s.lastAttempt)
+		clear(s.trustGaps)
 		s.mu.Unlock()
 	} else if !s.Loaded {
 		return fmt.Errorf("Java sensor %q is not loaded", s.Name)

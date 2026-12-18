@@ -46,11 +46,14 @@ class against the stored original bytes. Connection attempts use nonblocking
 Unix sockets so a full accept queue cannot pin the reconnect thread in
 `connect()`.
 
-The trust backend currently enrolls only during startup. Source evidence for
-classes loaded before a controller restart cannot be reconstructed from a
-new ring. Trust policy reconnect behavior and the required coverage signal
-need a release decision. A reconnecting JVM must not be reported as having
-restored class trust merely because its control socket is connected.
+The trust backend enrolls only during startup. Source evidence for classes
+loaded before a controller restart cannot be reconstructed from a new ring.
+The Agent rejects late trust authorization, including after a reconnect, and
+logs a coverage-loss warning for a matching JVM that has no startup session.
+It allows a short grace period for a newly starting JVM to send its startup
+handshake. Restoring class-origin trust requires restarting that JVM with
+startup injection. The warning is an Agent log; there is no structured
+coverage-loss event or Kubernetes status condition yet.
 
 ## Java class patches
 
@@ -72,7 +75,9 @@ failure reporting need an explicit release contract.
 - The image currently builds the `.so` on Ubuntu 24.04. A glibc 2.31 lab
   image rejected a library built on that base before `Agent_OnLoad` ran, so
   the native fail-open path could not protect JVM startup. The minimum glibc
-  version and any musl delivery path need to be chosen and tested.
+  version needs to be chosen and tested. A musl-based JVM needs a separately
+  built and selected native library; an older glibc build alone does not
+  solve that ABI difference.
 - The NRI adjustment does not expose the container root filesystem for a
   reliable libc preflight. Mount policy can also make the target bind mount
   `noexec` even when the host source passes its check.

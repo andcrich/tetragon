@@ -8,6 +8,7 @@ package javaagent
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +21,42 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestTrustPolicyRequiresStartupEnrollment(t *testing.T) {
+	pid := uint32(os.Getpid())
+	startTicks, err := processStartTicks(int(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer("", nil)
+	const policyID = 91
+	if err := server.SetPolicy(Policy{ID: policyID, Trust: &TrustBackend{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.AllowProcess(policyID, pid, startTicks); !errors.Is(err, ErrTrustRequiresStartup) {
+		t.Fatalf("late trust enrollment: got %v", err)
+	}
+	if len(server.authorized) != 0 {
+		t.Fatal("late trust enrollment authorized the JVM")
+	}
+
+	key := processKey{pid: pid, startTicks: startTicks}
+	server.startup[key] = struct{}{}
+	if err := server.AllowProcess(policyID, pid, startTicks); err != nil {
+		t.Fatalf("startup trust enrollment: %v", err)
+	}
+	if server.authorized[pid][policyID] != startTicks {
+		t.Fatal("startup trust enrollment was not authorized")
+	}
+	server.RevokeProcess(policyID, pid, startTicks)
+	server.sessions[&session{pid: pid, startTicks: startTicks}] = struct{}{}
+	if err := server.AllowProcess(policyID, pid, startTicks); !errors.Is(err, ErrTrustRequiresStartup) {
+		t.Fatalf("trust enrollment after startup session: got %v", err)
+	}
+	if len(server.authorized) != 0 {
+		t.Fatal("trust enrollment after startup session authorized the JVM")
+	}
+}
 
 func TestStartupSkipsJVMWithoutMatchingPolicy(t *testing.T) {
 	for _, tc := range []struct {
