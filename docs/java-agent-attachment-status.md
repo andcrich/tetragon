@@ -10,7 +10,7 @@ It is a review aid, not a claim that every JVM or container image is covered.
 
 The Helm `rthooks.javaAgent.namespaces` setting opts selected namespaces into
 NRI startup injection. The runtime hook mounts the Agent-published native
-library and control socket at `/run/tetragon-java` and appends `-agentpath`
+bundle and control socket at `/run/tetragon-java` and appends `-agentpath`
 to `JAVA_TOOL_OPTIONS`. A shell wrapper that inherits the environment passes
 the option to Java without needing its executable to be visible to NRI.
 
@@ -23,8 +23,9 @@ it disables its callbacks and returns control so the JVM can start. The
 controller must still report the resulting loss of coverage; a running JVM
 is not evidence that the agent attached successfully.
 
-NRI skips injection when the source library or socket is missing or the
-source directory is mounted `noexec`. It logs this failure and does not block
+NRI skips injection when the source library, a bundle implementation, or
+socket is missing or the source directory is mounted `noexec`. It logs this
+failure and does not block
 container creation. The Agent's Helm DaemonSet and NRI hook mount the same
 host directory, including when `hostDir` is customized.
 
@@ -38,31 +39,38 @@ The previous Ubuntu 24.04-built library required symbols through
 JDK 17 rejected it with `GLIBC_2.33 not found` before `Agent_OnLoad`; the JVM
 did not start. Code inside the native agent cannot fail open at that point.
 
-The Dockerfile now builds the amd64 library against the pinned glibc 2.12
+The Dockerfile builds the amd64 implementation against the pinned glibc 2.12
 manylinux2010 build image and links `librt` for `clock_gettime`. Its JDK 17
 headers come from a separate Ubuntu 20.04 stage. BuildKit produced an amd64
 artifact with no glibc symbol newer than `GLIBC_2.3.2`. The same source built
 in that build image passed the real JVM patch and reconnect tests in a glibc
 2.12 container with official OpenJDK 17 through 27. The exact Dockerfile
-artifact passed those tests with OpenJDK 17 and 27. These tests ran on a
-modern lab kernel; they do not establish support for old kernels.
+artifact and the final three-file bundle passed with OpenJDK 17 through 27.
+These tests ran on a modern lab kernel; they do not establish support for old
+kernels.
 
-The arm64 Dockerfile stage still cross-compiles on Ubuntu 20.04. BuildKit
-produced an arm64 artifact with no glibc symbol newer than `GLIBC_2.17`.
-An arm64 JVM runtime test remains outstanding.
+The arm64 Dockerfile stage cross-compiles the glibc implementation on Ubuntu
+20.04. BuildKit produced an arm64 artifact with no glibc symbol newer than
+`GLIBC_2.17`. Alpine builds a separate musl implementation for each CPU
+architecture. A libc-neutral bootstrap at the stable `tetragon-jvmti.so` path
+loads the matching implementation from the same directory. The exact
+Dockerfile bundles passed real patch and reconnect tests on amd64 glibc 2.12
+and musl, and under arm64 emulation on Temurin 17 glibc and Alpine OpenJDK 17
+musl. A missing implementation logged an error and let both amd64 JVMs start.
 
-Building against an older glibc can set a lower glibc support floor, subject
-to a symbol check and real JVM tests. It does not make the library compatible
-with a musl-based JVM. That needs a separate native build and a way to select
-the matching library before adding `-agentpath`. The NRI adjustment does not
-expose the container root filesystem, so image names or host libc cannot
-reliably choose the guest ABI.
+The bootstrap selects the C library in the running JVM process, so NRI does
+not need to infer it from the image name or entrypoint. The Agent publishes
+both implementations with stable inodes for BPF marker probes. Live Attach
+stages all three files in an executable target `/tmp` directory. Real live
+Attach passed on amd64 musl and glibc 2.12 JVMs. The native trust collector
+now verifies the inode of the implementation actually mapped by the JVM;
+its BPF provenance path has not yet been rerun with the bundle in Kubernetes.
 
 ## Live Attach and reconnect
 
 The Java sensor scans processes matching a policy. A JVM that missed startup
 injection can receive the native library through HotSpot Attach. The Agent
-stages a separate executable file in the target's `/tmp`, opens a one-use
+stages an executable bundle in the target's `/tmp`, opens a one-use
 Unix socket there, and authenticates the connecting JVM by PID and process
 start time. Attach can fail when disabled by JVM settings or when staging or
 execution in the target mount namespace is unavailable. The JVM continues
@@ -113,13 +121,13 @@ need an explicit release contract.
 
 ## Coverage limits to settle before release
 
-- The amd64 library passed real JVM patch and reconnect tests on glibc 2.12.
-  The arm64 library has a symbol check but no arm64 runtime test. A musl-based
-  JVM needs a separately built and selected native library; an older glibc
-  build alone does not solve that ABI difference.
-- The NRI adjustment does not expose the container root filesystem for a
-  reliable libc preflight. Mount policy can also make the target bind mount
-  `noexec` even when the host source passes its check.
+- The bundle passed patch and reconnect tests on amd64 glibc 2.12 with
+  official OpenJDK 17 through 27, amd64 musl with Temurin 17, and emulated
+  arm64 for both libc families at JDK 17. Native arm64 hardware, other musl
+  JVM versions, and the complete vendor matrix remain untested.
+- Mount policy can make the target bind mount `noexec` even when the host
+  source passes NRI's check. A missing bootstrap or wrong CPU architecture
+  can still fail before `Agent_OnLoad` runs.
 - Startup and live Attach are distinct coverage states. A live-attached JVM
   has already loaded classes before observation began.
 - The current lab matrix covers Temurin JDK 17 through 27 on one Linux worker,
@@ -127,6 +135,9 @@ need an explicit release contract.
   a custom host directory is writable from an Agent-style Pod and visible
   read-only from an NRI-style Pod on the same node. The matrix does not cover
   every vendor, libc, architecture, JVM option, or mount layout.
+- The three-file bundle has not yet run through a full Kubernetes NRI startup
+  deployment or the kernel BPF trust and method marker paths on both libc
+  families. Those are release gates for class-origin trust policy.
 
 ## Code and test entry points
 
@@ -134,5 +145,6 @@ need an explicit release contract.
 - Java sensor and live Attach: `pkg/sensors/java/java_linux.go`
 - Agent control protocol: `pkg/javaagent/server_linux.go`
 - Native JVMTI lifecycle: `pkg/javaattach/agent/jvmti_agent.c`
+- Libc-neutral JVMTI entry point: `pkg/javaattach/agent/bootstrap.c`
 - Real JVM patch and reconnect tests: `pkg/javaagent/patch_integration_linux_test.go`
 - Real live Attach test: `pkg/sensors/java/live_attach_lab_linux_test.go`

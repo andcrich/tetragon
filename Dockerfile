@@ -40,8 +40,9 @@ WORKDIR /src/tetragon
 RUN apt-get update && apt-get install -y --no-install-recommends make gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross
 COPY jvmti ./jvmti
 COPY pkg/javaattach/agent ./pkg/javaattach/agent
-RUN make -C pkg/javaattach/agent CC=aarch64-linux-gnu-gcc && \
-    max=$(aarch64-linux-gnu-readelf --version-info pkg/javaattach/agent/tetragon-jvmti.so | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1) && \
+RUN make -C pkg/javaattach/agent CC=aarch64-linux-gnu-gcc OUT=tetragon-jvmti-glibc.so && \
+    aarch64-linux-gnu-gcc -O2 -fPIC -shared -nostdlib -Wall -Wextra -Werror -o pkg/javaattach/agent/tetragon-jvmti.so pkg/javaattach/agent/bootstrap.c && \
+    max=$(aarch64-linux-gnu-readelf --version-info pkg/javaattach/agent/tetragon-jvmti-glibc.so | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1) && \
     test -n "$max" && \
     test "$(printf '%s\n%s\n' "$max" GLIBC_2.17 | sort -Vu | tail -1)" = GLIBC_2.17
 
@@ -52,13 +53,25 @@ WORKDIR /src/tetragon
 COPY --from=java-agent-headers /usr/lib/jvm/java-17-openjdk-amd64/include /opt/jdk17/include
 COPY jvmti ./jvmti
 COPY pkg/javaattach/agent ./pkg/javaattach/agent
-RUN make -C pkg/javaattach/agent JAVA_HOME=/opt/jdk17 CC=gcc LDFLAGS="-shared -pthread -lrt" && \
-    max=$(readelf --version-info pkg/javaattach/agent/tetragon-jvmti.so | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1) && \
+RUN make -C pkg/javaattach/agent JAVA_HOME=/opt/jdk17 CC=gcc OUT=tetragon-jvmti-glibc.so LDFLAGS="-shared -pthread -lrt" && \
+    gcc -O2 -fPIC -shared -nostdlib -Wall -Wextra -Werror -o pkg/javaattach/agent/tetragon-jvmti.so pkg/javaattach/agent/bootstrap.c && \
+    max=$(readelf --version-info pkg/javaattach/agent/tetragon-jvmti-glibc.so | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1) && \
     test -n "$max" && \
     test "$(printf '%s\n%s\n' "$max" GLIBC_2.12 | sort -Vu | tail -1)" = GLIBC_2.12
 
-# Select the architecture's native library without copying both into the image.
+# Select the architecture's glibc library and bootstrap.
 FROM java-agent-builder-${TARGETARCH} AS java-agent-builder
+
+# Build the implementation linked to musl on the target architecture. The
+# release Buildx workflows register arm64 QEMU for the arm64 image build.
+FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS java-agent-musl-builder
+WORKDIR /src/tetragon
+RUN apk add --no-cache build-base linux-headers
+COPY --from=java-agent-headers /usr/lib/jvm/java-17-openjdk-amd64/include /opt/jdk17/include
+COPY jvmti ./jvmti
+COPY pkg/javaattach/agent ./pkg/javaattach/agent
+RUN make -C pkg/javaattach/agent JAVA_HOME=/opt/jdk17 CC=gcc OUT=tetragon-jvmti-musl.so && \
+    ! readelf -d pkg/javaattach/agent/tetragon-jvmti-musl.so | grep -q 'libc.so.6'
 
 # Third builder (cross-)compile a stripped gops
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS gops
@@ -133,6 +146,8 @@ RUN mkdir /var/lib/tetragon/ && mkdir -p /usr/lib/tetragon && \
 COPY --from=tetragon-builder /go/src/github.com/cilium/tetragon/tetragon /usr/bin/
 COPY --from=tetragon-builder /go/src/github.com/cilium/tetragon/tetra /usr/bin/
 COPY --from=java-agent-builder /src/tetragon/pkg/javaattach/agent/tetragon-jvmti.so /usr/lib/tetragon/
+COPY --from=java-agent-builder /src/tetragon/pkg/javaattach/agent/tetragon-jvmti-glibc.so /usr/lib/tetragon/
+COPY --from=java-agent-musl-builder /src/tetragon/pkg/javaattach/agent/tetragon-jvmti-musl.so /usr/lib/tetragon/
 COPY --from=gops /gops/gops /usr/bin/
 COPY --from=bpf-builder /go/src/github.com/cilium/tetragon/bpf/objs/* /var/lib/tetragon/
 COPY --from=cli-autocomplete /etc/bash/bash_completion.sh /etc/bash/bash_completion.sh

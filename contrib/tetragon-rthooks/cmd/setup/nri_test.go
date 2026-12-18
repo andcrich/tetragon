@@ -80,3 +80,83 @@ func TestMissingJavaStartupResourceDoesNotRejectContainer(t *testing.T) {
 		t.Fatalf("partial Java startup adjustment: mounts=%v env=%v", adjust.Mounts, adjust.Env)
 	}
 }
+
+func TestIncompleteJavaAgentBundleSkipsStartupOption(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"tetragon-jvmti.so", "tetragon-jvmti-glibc.so"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("test"), 0555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "java.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	p := &plugin{conf: &Install{JavaAgentNamespaces: "java-demo", JavaAgentHostDir: dir}}
+	adjust := &api.ContainerAdjustment{}
+	err = p.addJavaAgent(adjust, &api.PodSandbox{Namespace: "java-demo"}, &api.Container{})
+	if err == nil || len(adjust.Mounts) != 0 || len(adjust.Env) != 0 {
+		t.Fatalf("incomplete Java bundle was injected: adjustment=%v error=%v", adjust, err)
+	}
+}
+
+func TestBuiltBootstrapWithoutImplementationsSkipsStartupOption(t *testing.T) {
+	source := os.Getenv("TG_TEST_JVM_AGENT")
+	if source == "" {
+		t.Skip("set TG_TEST_JVM_AGENT to a built bootstrap")
+	}
+	if !isJavaAgentBundleBootstrap(source) {
+		t.Skip("the supplied agent is not a bundle bootstrap")
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tetragon-jvmti.so"), data, 0555); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "java.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	p := &plugin{conf: &Install{JavaAgentNamespaces: "java-demo", JavaAgentHostDir: dir}}
+	adjust := &api.ContainerAdjustment{}
+	err = p.addJavaAgent(adjust, &api.PodSandbox{Namespace: "java-demo"}, &api.Container{})
+	if err == nil || len(adjust.Mounts) != 0 || len(adjust.Env) != 0 {
+		t.Fatalf("bootstrap without implementations was injected: adjustment=%v error=%v", adjust, err)
+	}
+}
+
+func TestBuiltBootstrapBundleAllowsStartupOption(t *testing.T) {
+	source := os.Getenv("TG_TEST_JVM_AGENT")
+	if source == "" {
+		t.Skip("set TG_TEST_JVM_AGENT to a built bootstrap")
+	}
+	if !isJavaAgentBundleBootstrap(source) {
+		t.Skip("the supplied agent is not a bundle bootstrap")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"tetragon-jvmti.so", "tetragon-jvmti-glibc.so", "tetragon-jvmti-musl.so"} {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(source), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "java.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	p := &plugin{conf: &Install{JavaAgentNamespaces: "java-demo", JavaAgentHostDir: dir}}
+	adjust := &api.ContainerAdjustment{}
+	err = p.addJavaAgent(adjust, &api.PodSandbox{Namespace: "java-demo"}, &api.Container{})
+	if err != nil || len(adjust.Mounts) != 1 || len(adjust.Env) != 1 {
+		t.Fatalf("complete Java bundle was not injected: adjustment=%v error=%v", adjust, err)
+	}
+}

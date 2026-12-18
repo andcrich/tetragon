@@ -8,6 +8,7 @@ package java
 import (
 	"bytes"
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"os"
@@ -37,6 +38,8 @@ const (
 	sensorName               = "java"
 	installedNativeAgentPath = "/usr/lib/tetragon/tetragon-jvmti.so"
 	sourceNativeAgentPath    = "pkg/javaattach/agent/tetragon-jvmti.so"
+	nativeAgentGlibcName     = "tetragon-jvmti-glibc.so"
+	nativeAgentMuslName      = "tetragon-jvmti-musl.so"
 	startupAgentDir          = "/var/run/tetragon/java-agent"
 	scanInterval             = time.Second
 	retryInterval            = 5 * time.Second
@@ -192,9 +195,63 @@ func resolveNativeAgentPathFrom(configuredPath, workingDir, installedPath string
 	return "", fmt.Errorf("JVMTI agent unavailable: checked source path %q and installed path %q", filepath.Join(workingDir, sourceNativeAgentPath), installedPath)
 }
 
+// A source tree built with the local Makefile has one agent. Release images
+// carry a libc-neutral entry point and both sibling implementations.
+func nativeAgentVariants(source string) ([]string, error) {
+	bundle := isAgentBundleBootstrap(source)
+	if filepath.Base(source) != "tetragon-jvmti.so" && !bundle {
+		return nil, nil
+	}
+	var variants []string
+	for _, name := range []string{nativeAgentGlibcName, nativeAgentMuslName} {
+		path := filepath.Join(filepath.Dir(source), name)
+		if _, err := os.Stat(path); err == nil {
+			variants = append(variants, path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("inspect JVMTI implementation %q: %w", path, err)
+		}
+	}
+	if len(variants) == 1 || (len(variants) == 0 && bundle) {
+		return nil, errors.New("JVMTI bundle is missing a libc implementation")
+	}
+	return variants, nil
+}
+
+func isAgentBundleBootstrap(path string) bool {
+	file, err := elf.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	symbols, err := file.DynamicSymbols()
+	if err != nil {
+		return false
+	}
+	for _, symbol := range symbols {
+		if symbol.Name == "tg_java_bundle_version" {
+			return true
+		}
+	}
+	return false
+}
+
 func publishNativeAgent(source, dir string) error {
 	publishMu.Lock()
 	defer publishMu.Unlock()
+	variants, err := nativeAgentVariants(source)
+	if err != nil {
+		return err
+	}
+	// Publish implementations before exposing their bootstrap entry point.
+	for _, variant := range variants {
+		if err := publishOneNativeAgent(variant, dir, filepath.Base(variant)); err != nil {
+			return err
+		}
+	}
+	return publishOneNativeAgent(source, dir, "tetragon-jvmti.so")
+}
+
+func publishOneNativeAgent(source, dir, name string) error {
 	data, err := os.ReadFile(source)
 	if err != nil {
 		return fmt.Errorf("read JVMTI startup agent: %w", err)
@@ -202,7 +259,7 @@ func publishNativeAgent(source, dir string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create JVMTI startup directory: %w", err)
 	}
-	destination := filepath.Join(dir, "tetragon-jvmti.so")
+	destination := filepath.Join(dir, name)
 	// Uprobes attach to an inode. Keep it stable when another Java policy
 	// publishes the same agent; an unconditional rename would silently leave
 	// already loaded provenance probes attached to the old inode.
@@ -396,7 +453,7 @@ func (policyHandler) PolicyHandler(
 	var maps []*program.Map
 	if len(spec.Hooks) != 0 || spec.Trust != nil {
 		var err error
-		progs, maps, err = javaMarkerPrograms(policy)
+		progs, maps, err = javaMarkerPrograms(policy, agentPath)
 		if err != nil {
 			return nil, err
 		}
@@ -872,16 +929,12 @@ func (s *javaSensor) attach(target processIdentity) error {
 	if current.startTicks != target.startTicks {
 		return errors.New("process exited or PID was reused")
 	}
-	data, err := os.ReadFile(s.agentPath)
-	if err != nil {
-		return err
-	}
 	procRoot := filepath.Join("/proc", strconv.Itoa(target.pid), "root", "tmp")
-	path, err := stageAgentFile(procRoot, data)
+	path, cleanup, err := stageNativeAgent(s.agentPath, procRoot)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(path)
+	defer cleanup()
 	socketPath, closeSocket, err := ensureServer().ListenTarget(target.pid, target.startTicks)
 	if err != nil {
 		return err
@@ -889,7 +942,7 @@ func (s *javaSensor) attach(target processIdentity) error {
 	defer closeSocket()
 	if err := javaattach.LoadNativeAgent(
 		target.pid,
-		filepath.Join("/tmp", filepath.Base(path)),
+		filepath.Join("/tmp", strings.TrimPrefix(path, procRoot+string(os.PathSeparator))),
 		socketPath,
 	); err != nil {
 		return err
@@ -903,6 +956,55 @@ func (s *javaSensor) attach(target processIdentity) error {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return errors.New("JVMTI Attach completed without a control session")
+}
+
+func stageNativeAgent(source, procRoot string) (string, func(), error) {
+	variants, err := nativeAgentVariants(source)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(variants) == 0 {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			return "", nil, err
+		}
+		path, err := stageAgentFile(procRoot, data)
+		if err != nil {
+			return "", nil, err
+		}
+		return path, func() { _ = os.Remove(path) }, nil
+	}
+	dir, err := os.MkdirTemp(procRoot, ".tetragon-jvmti-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	for _, file := range append(variants, source) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		name := filepath.Base(file)
+		if file == source {
+			name = "tetragon-jvmti.so"
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0555); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		if err := os.Chmod(path, 0555); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
+	// The JVM may have a non-root UID in its mount namespace.
+	if err := os.Chmod(dir, 0755); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return filepath.Join(dir, "tetragon-jvmti.so"), cleanup, nil
 }
 
 // stageAgentFile gives each attachment its own inode. A predictable stale

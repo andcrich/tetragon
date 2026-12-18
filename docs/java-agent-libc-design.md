@@ -27,12 +27,17 @@ These are vendor-specific baselines, not a promise that every old operating
 system is in Tetragon's support scope. The 1.20.2 support matrix must name
 JVM version, vendor, architecture, libc family, and minimum libc version.
 
-The Dockerfile now builds amd64 against a pinned glibc 2.12 sysroot and links
+The Dockerfile builds amd64 against a pinned glibc 2.12 sysroot and links
 `librt`, which provided `clock_gettime` before glibc 2.17. Its highest
-required glibc symbol is `GLIBC_2.3.2`. A real glibc 2.12 container passed
-patch and reconnect tests with official OpenJDK 17 through 27; the exact
-Dockerfile artifact passed with 17 and 27. The arm64 cross-build still targets
-glibc 2.17 and has not run on an arm64 JVM. [clock_gettime history](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
+required glibc symbol is `GLIBC_2.3.2`. The arm64 implementation requires no
+symbol newer than `GLIBC_2.17`. [clock_gettime history](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
+
+A real glibc 2.12 container passed patch and reconnect tests with official
+OpenJDK 17 through 27 using the agent built from the same source. The exact
+Dockerfile bundle passed on amd64 glibc 2.12 with OpenJDK 17 through 27, amd64
+Alpine musl with Temurin 17, and under arm64 emulation with Temurin 17 glibc
+and Alpine OpenJDK 17 musl. The arm64 tests exercise real JVMs but do not
+measure performance or kernel behavior on native arm64 hardware.
 
 ## Automatic selection at JVM startup
 
@@ -43,58 +48,55 @@ that a script may later launch. A runtime-specific containerd snapshot lookup
 could inspect image files, but would need separate CRI-O support and would
 still have to account for mounts that replace the runtime or libraries.
 
-A small native bootstrap is the promising runtime-independent route:
+A libc-neutral bootstrap now implements runtime selection:
 
 1. Publish one bootstrap `.so` and separate glibc and musl JVMTI `.so` files
    for each supported CPU architecture. Mount them together with the socket.
 2. NRI sets one stable `-agentpath` to the bootstrap. It need not infer the
    container's libc or see the final Java executable.
-3. During the bootstrap's `Agent_OnLoad`, identify the C library in the
-   *running JVM process*, check its version, load the matching implementation,
-   and call that implementation's `Agent_OnLoad` with the original VM pointer
-   and options. Retain the library handle and forward `Agent_OnUnload`.
-4. If there is no compatible implementation, leave Java running and report
-   missing startup coverage with the reason. The controller must not treat a
-   live Attach later as proof of class-origin coverage from startup.
+3. During `Agent_OnLoad`, the bootstrap looks for glibc in the *running JVM
+   process*, finds the sibling implementation relative to its own path, and
+   forwards the original VM pointer and options. It also forwards
+   `Agent_OnAttach` and `Agent_OnUnload`.
+4. If the matching implementation cannot load, the bootstrap logs a failure
+   and leaves Java running. The controller must report missing startup
+   coverage; live Attach does not restore class-origin coverage from startup.
 
-A disposable x86_64 probe built with `-nostdlib` has no `DT_NEEDED` entry. It
-resolves `dlopen` and `dlsym` from the process at load time, then calls the
-chosen implementation's `Agent_OnLoad`. It selected glibc in a glibc 2.31
-Temurin 17 container and musl in Alpine OpenJDK 17 and Temurin 17 containers.
-Alpine with `gcompat` installed still selected musl. The existing real JVM
-patch test passed through the bootstrap on glibc. A missing musl library
-caused the probe to log the failure and let the JVM start. The probe is in
-the lab only; this does not establish portability to glibc 2.12, arm64, or
-mixed-libc processes.
+Both architecture builds of the bootstrap have no `DT_NEEDED` entry. NRI
+checks the three host files before injecting `JAVA_TOOL_OPTIONS`. A marker
+export in the bootstrap lets NRI detect when both implementation files are
+missing. The Agent publishes all three with stable inodes, attaches class
+marker probes to both implementations, and stages the bundle together for
+live Attach. Real amd64 live Attach passed on both glibc 2.12 and musl JVMs.
+An earlier disposable selector probe also selected musl with Alpine
+`gcompat` installed; the packaged bootstrap has not been rerun with gcompat.
 
 The bootstrap itself must load successfully for this fallback to work. A
 missing file, wrong CPU architecture, or `noexec` target mount can still make
 HotSpot fail before `Agent_OnLoad`. NRI's host-side file and mount checks do
 not prove the target mount is executable.
 
-## Current musl blocker
+## Musl control thread stack
 
-The current native agent compiles against Alpine 3.20 musl with `build-base`,
-`linux-headers`, and OpenJDK 17 headers. A real Alpine OpenJDK 17 JVM passed
-the new-class patch test. In both that JVM and the official Temurin 17 Alpine
-image, applying a patch to an already loaded class segfaulted the JVM, and
-the patch reconnect test failed to restore a session. The corresponding
-tests passed in the glibc 2.31 container. This is an observed native-agent
-portability defect, not merely a missing musl build. Its cause is still
-unknown; automatic musl injection cannot be released on the strength of the
-bootstrap probe alone.
+Loaded-class retransformation previously segfaulted an Alpine JVM and the
+reconnect test failed. The control thread retained a 64 KiB receive buffer
+while calling deep JVMTI paths on musl's small default pthread stack. The
+agent now creates that thread with a 4 MiB stack. New and loaded class patches
+and reconnect pass on amd64 Temurin Alpine and arm64 Alpine OpenJDK 17.
 
-## Work required before enabling both libc families
+## Remaining release validation
 
-- Define the 1.20.2 JVM support matrix and run the arm64 library on an arm64
-  JVM. Keep the Dockerfile's GLIBC symbol ceiling checks for both architectures.
-- Find and fix the musl loaded-class retransformation crash and reconnect
-  failure. Re-run startup, live Attach, hooks, patches, inventory, and trust
-  tests on both libc families and supported JDK releases.
-- Productize the bootstrap with bounded loader behavior, robust libc/version
-  identification, clean unload forwarding, and explicit coverage-loss
-  reporting. Test missing and incompatible libraries, `gcompat`, multiple
-  agents, and unsupported architectures.
-- Test the complete NRI mount and `JAVA_TOOL_OPTIONS` path in Kubernetes,
-  including wrappers that later execute Java, target `noexec` mounts, and
-  Agent restart. Test amd64 and arm64 at runtime.
+- Define the 1.20.2 JVM support matrix by vendor, version, architecture, and
+  libc. Run the exact bundle across supported JDK releases and on native
+  arm64 hardware.
+- Run the full Kubernetes NRI mount and `JAVA_TOOL_OPTIONS` path with the
+  bundle, including wrapper entrypoints, Agent restart, and target `noexec`
+  mounts. Exercise method hooks, inventory, and trust probes on both libc
+  families. The native trust collector checks the selected implementation's
+  mapped inode but its BPF provenance path has not yet been rerun with this
+  bundle.
+- Test the packaged bootstrap with `gcompat`, mixed-libc processes, multiple
+  agents, and unsupported architectures. A missing bootstrap, wrong CPU
+  architecture, or target `noexec` mount can still abort HotSpot before the
+  bootstrap executes. The controller still needs structured coverage-loss
+  reporting.

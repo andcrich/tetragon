@@ -149,7 +149,7 @@ func verifyMappedNativeAgent(pid uint32, startTicks, execKtime uint64,
 			return errors.New("Java process maps exceed native-agent limit")
 		}
 		fields := strings.Fields(line)
-		if len(fields) >= 6 && filepath.Base(fields[5]) == "tetragon-jvmti.so" {
+		if len(fields) >= 6 && filepath.Base(fields[5]) == filepath.Base(file.Name()) {
 			if len(fields[1]) != 4 || strings.Contains(line, " (deleted)") {
 				return errors.New("Java native agent mapping is unstable")
 			}
@@ -302,6 +302,61 @@ func (c *nativeCollector) attachUprobes(pid uint32) error {
 	return nil
 }
 
+// The bootstrap library has no class markers. Pin the implementation whose
+// inode is actually mapped by this JVM, and reject ambiguous mappings.
+func openVerifiedNativeAgent(pid uint32, startTicks, execKtime uint64,
+	bootstrap string) (*os.File, error) {
+	paths := []string{bootstrap}
+	dir := filepath.Dir(bootstrap)
+	glibc := filepath.Join(dir, "tetragon-jvmti-glibc.so")
+	musl := filepath.Join(dir, "tetragon-jvmti-musl.so")
+	_, glibcErr := os.Stat(glibc)
+	_, muslErr := os.Stat(musl)
+	if glibcErr == nil || muslErr == nil {
+		if glibcErr != nil || muslErr != nil {
+			return nil, errors.New("Java native agent bundle is incomplete")
+		}
+		paths = []string{glibc, musl}
+	}
+	var selected *os.File
+	var lastErr error
+	for _, path := range paths {
+		file, err := os.Open(path)
+		if err == nil {
+			var stat os.FileInfo
+			stat, err = file.Stat()
+			if err == nil && !stat.Mode().IsRegular() {
+				err = errors.New("Java native agent inode is not a regular file")
+			}
+		}
+		if err == nil {
+			err = requireNativeSymbols(file,
+				"tg_java_class_bytes_transition", "tg_java_transform_transition",
+				"tg_java_gc_transition")
+		}
+		if err == nil {
+			err = verifyMappedNativeAgent(pid, startTicks, execKtime, file)
+		}
+		if err != nil {
+			lastErr = err
+			if file != nil {
+				_ = file.Close()
+			}
+			continue
+		}
+		if selected != nil {
+			_ = selected.Close()
+			_ = file.Close()
+			return nil, errors.New("multiple Java native agent implementations are mapped")
+		}
+		selected = file
+	}
+	if selected == nil {
+		return nil, fmt.Errorf("no verified Java native agent implementation: %w", lastErr)
+	}
+	return selected, nil
+}
+
 func startNativeCollector(pid uint32, startTicks, execKtime uint64,
 	backend *TrustBackend) (_ *nativeCollector, err error) {
 	if backend == nil || backend.SourceProof == nil ||
@@ -329,19 +384,8 @@ func startNativeCollector(pid uint32, startTicks, execKtime uint64,
 	if err != nil {
 		return nil, err
 	}
-	c.agent, err = os.Open(backend.NativeAgentPath)
+	c.agent, err = openVerifiedNativeAgent(pid, startTicks, execKtime, backend.NativeAgentPath)
 	if err != nil {
-		return nil, err
-	}
-	if stat, statErr := c.agent.Stat(); statErr != nil || !stat.Mode().IsRegular() {
-		return nil, errors.New("Java native agent inode is not a regular file")
-	}
-	if err := requireNativeSymbols(c.agent,
-		"tg_java_class_bytes_transition", "tg_java_transform_transition",
-		"tg_java_gc_transition"); err != nil {
-		return nil, err
-	}
-	if err := verifyMappedNativeAgent(pid, startTicks, execKtime, c.agent); err != nil {
 		return nil, err
 	}
 	spec, err := ebpf.LoadCollectionSpec(backend.NativeObjectPath)

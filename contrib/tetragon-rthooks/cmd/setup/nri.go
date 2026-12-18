@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"debug/elf"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -93,6 +95,29 @@ func (p *plugin) addJavaAgent(adjust *api.ContainerAdjustment, pod *api.PodSandb
 			return fmt.Errorf("Java agent startup resource %s has the wrong file type", name)
 		}
 	}
+	// The packaged bootstrap selects one of these sibling libraries in the
+	// target JVM. Reject a partial bundle before adding JAVA_TOOL_OPTIONS.
+	glibcPath := filepath.Join(p.conf.JavaAgentHostDir, "tetragon-jvmti-glibc.so")
+	muslPath := filepath.Join(p.conf.JavaAgentHostDir, "tetragon-jvmti-musl.so")
+	_, glibcErr := os.Stat(glibcPath)
+	_, muslErr := os.Stat(muslPath)
+	if glibcErr != nil && !errors.Is(glibcErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect Java agent implementation %s: %w", glibcPath, glibcErr)
+	}
+	if muslErr != nil && !errors.Is(muslErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect Java agent implementation %s: %w", muslPath, muslErr)
+	}
+	if glibcErr == nil || muslErr == nil || isJavaAgentBundleBootstrap(filepath.Join(p.conf.JavaAgentHostDir, "tetragon-jvmti.so")) {
+		for _, path := range []string{glibcPath, muslPath} {
+			info, err := os.Stat(path)
+			if err != nil {
+				return fmt.Errorf("Java agent implementation %s unavailable: %w", path, err)
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("Java agent implementation %s has the wrong file type", path)
+			}
+		}
+	}
 	option := "-agentpath:" + javaAgentContainerDir + "/tetragon-jvmti.so=" + javaAgentContainerDir + "/java.sock"
 	current := ""
 	for _, env := range container.Env {
@@ -111,6 +136,24 @@ func (p *plugin) addJavaAgent(adjust *api.ContainerAdjustment, pod *api.PodSandb
 		adjust.AddEnv("JAVA_TOOL_OPTIONS", strings.TrimSpace(current+" "+option))
 	}
 	return nil
+}
+
+func isJavaAgentBundleBootstrap(path string) bool {
+	file, err := elf.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	symbols, err := file.DynamicSymbols()
+	if err != nil {
+		return false
+	}
+	for _, symbol := range symbols {
+		if symbol.Name == "tg_java_bundle_version" {
+			return true
+		}
+	}
+	return false
 }
 
 func (i *Install) nriHookStart(log *slog.Logger) {
