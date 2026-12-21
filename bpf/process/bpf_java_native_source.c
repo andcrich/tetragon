@@ -496,10 +496,10 @@ FUNC_INLINE struct java_native_publication_pending *native_publication_scope(
 	return publication;
 }
 
-/* This is the exact x86-64 JNI ABI of the profiled JDK21 libzip symbol:
- * env, this, zstream, input array/off/len, output array/off/len. The last
- * three arguments are on the user stack. The loader must reject any other
- * binary, architecture, or symbol before attaching these probes.
+/* JNI arguments: env, this, zstream, input array/off/len, output
+ * array/off/len. x86-64 passes the last three on the user stack; arm64
+ * passes output array/off in x6/x7 and output length at SP. The loader
+ * must validate the exact binary and symbol before attaching this probe.
  */
 SEC("uprobe/java_native_inflate_enter")
 int java_native_inflate_enter(struct pt_regs *ctx)
@@ -522,8 +522,14 @@ int java_native_inflate_enter(struct pt_regs *ctx)
 	pending->exec_ktime = execution;
 	pending->epoch = owner->epoch;
 	__u64 input_handle = PT_REGS_PARM4(ctx);
-	__u64 stack = PT_REGS_SP(ctx);
 	__u64 output_handle = 0, output_off = 0, output_len = 0;
+	#ifdef __TARGET_ARCH_arm64
+	output_handle = PT_REGS_PARM7(ctx);
+	output_off = PT_REGS_PARM8(ctx);
+	if (probe_read_user(&output_len, sizeof(output_len),
+			    (void *)PT_REGS_SP(ctx))) {
+	#else
+	__u64 stack = PT_REGS_SP(ctx);
 	if (stack > ~0ULL - 24 ||
 	    probe_read_user(&output_handle, sizeof(output_handle),
 			    (void *)(stack + 8)) ||
@@ -531,6 +537,7 @@ int java_native_inflate_enter(struct pt_regs *ctx)
 			    (void *)(stack + 16)) ||
 	    probe_read_user(&output_len, sizeof(output_len),
 			    (void *)(stack + 24))) {
+	#endif
 		pending->invalid = 1;
 		return 0;
 	}
@@ -800,9 +807,10 @@ int java_native_copy_observe(struct pt_regs *ctx)
 	return 0;
 }
 
-/* JDK21 ClassLoader.defineClass1 takes the array in register 5, offset in
- * register 6, and length in the first user-stack slot on x86-64. This hook
- * is installed only for the exact checked libjava BuildID and symbol.
+/* JDK21 ClassLoader.defineClass1 takes the array in argument register 5,
+ * offset in register 6, and length as argument 7. The seventh argument is
+ * at SP+8 on x86-64 and in x6 on arm64. This hook is installed only for
+ * the exact checked libjava BuildID and symbol.
  */
 SEC("uprobe/java_native_define_enter")
 int java_native_define_enter(struct pt_regs *ctx)
@@ -824,13 +832,17 @@ int java_native_define_enter(struct pt_regs *ctx)
 	pending->depth = 1;
 	pending->exec_ktime = execution;
 	pending->epoch = owner->epoch;
-	__u64 stack = PT_REGS_SP(ctx);
 	__u64 length = 0;
+	#ifdef __TARGET_ARCH_arm64
+	length = PT_REGS_PARM7(ctx);
+	#else
+	__u64 stack = PT_REGS_SP(ctx);
 	if (stack > ~0ULL - 8 ||
 	    probe_read_user(&length, sizeof(length), (void *)(stack + 8))) {
 		native_poison_definition(pending);
 		return 0;
 	}
+	#endif
 	pending->array = native_handle_value(PT_REGS_PARM5(ctx));
 	pending->length = (__u32)length;
 	/* key is the JNI byte-array identity for ordinary JAR definitions. */

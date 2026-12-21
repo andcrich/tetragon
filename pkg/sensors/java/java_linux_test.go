@@ -8,7 +8,6 @@ package java
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -38,6 +37,9 @@ func TestPolicyHandlerValidatesPatches(t *testing.T) {
 }
 
 func TestPolicyHandlerRejectsTrustWithoutRestrictions(t *testing.T) {
+	previous := option.Config.JavaClassTrustExperimental
+	option.Config.JavaClassTrustExperimental = true
+	t.Cleanup(func() { option.Config.JavaClassTrustExperimental = previous })
 	policy := &api.TracingPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "trust-policy"},
 		Spec: api.TracingPolicySpec{Java: &api.JavaSpec{
@@ -48,20 +50,18 @@ func TestPolicyHandlerRejectsTrustWithoutRestrictions(t *testing.T) {
 	require.ErrorContains(t, err, "requires at least one restricted operation")
 }
 
-func TestTrustPolicyRejectsUnprofiledArchitecture(t *testing.T) {
-	if runtime.GOARCH == "amd64" {
-		t.Skip("x86-64 has a verified native JDK source profile")
-	}
+func TestPolicyHandlerRequiresExperimentalTrustOptIn(t *testing.T) {
+	previous := option.Config.JavaClassTrustExperimental
+	option.Config.JavaClassTrustExperimental = false
+	t.Cleanup(func() { option.Config.JavaClassTrustExperimental = previous })
 	policy := &api.TracingPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "arm-trust-policy"},
+		ObjectMeta: metav1.ObjectMeta{Name: "trust-policy"},
 		Spec: api.TracingPolicySpec{Java: &api.JavaSpec{
-			Trust: &api.JavaTrust{LowerTrust: api.JavaRestrictions{
-				Action: "LogOnly", DenyExec: true,
-			}},
+			Trust: &api.JavaTrust{},
 		}},
 	}
 	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
-	require.ErrorContains(t, err, "no verified native JDK source profiles for "+runtime.GOARCH)
+	require.ErrorContains(t, err, "--java-class-trust-experimental")
 }
 
 func TestInventoryOnlyPolicyLoadsWithoutBPFPrograms(t *testing.T) {

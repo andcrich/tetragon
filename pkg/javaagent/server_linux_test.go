@@ -180,6 +180,9 @@ func TestStartupWaitsForAuthorizationAndPolicy(t *testing.T) {
 	if err := server.SetPolicy(Policy{ID: 77, Name: "startup-test"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := server.SetPolicy(Policy{ID: 78, Name: "second-startup-policy"}); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _ = server.Listen(ctx) }()
@@ -229,10 +232,17 @@ func TestStartupWaitsForAuthorizationAndPolicy(t *testing.T) {
 	if _, err := conn.Read(make([]byte, 16)); err == nil {
 		t.Fatal("ring was sent before policy authorization")
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if err := server.AllowProcess(77, pid, startTicks); err != nil {
 		t.Fatal(err)
 	}
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if _, err := conn.Read(make([]byte, 16)); err == nil {
+		t.Fatal("ring was sent before the second matching policy was authorized")
+	}
+	if err := server.AllowProcess(78, pid, startTicks); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	buf := make([]byte, MsgMaxSize)
 	oob := make([]byte, unix.CmsgSpace(4))
 	n, oobn, _, _, err := conn.ReadMsgUnix(buf, oob)
@@ -255,7 +265,7 @@ func TestStartupWaitsForAuthorizationAndPolicy(t *testing.T) {
 			}
 		}
 	}
-	for _, expected := range []uint16{MsgPolicyCommit, MsgStartReady} {
+	for _, expected := range []uint16{MsgPolicyCommit, MsgPolicyCommit, MsgStartReady} {
 		n, err := conn.Read(buf)
 		if err != nil {
 			t.Fatal(err)
@@ -281,6 +291,120 @@ func TestStartupWaitsForAuthorizationAndPolicy(t *testing.T) {
 	}
 	if server.HasSession(pid, startTicks) {
 		t.Fatal("closed startup session was not cleaned up")
+	}
+}
+
+func TestStartupUnsupportedTrustKeepsOtherPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "java.sock")
+	server := NewServer(path, nil)
+	if err := server.SetPolicy(Policy{ID: 77, Name: "inventory"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.SetPolicy(Policy{ID: 78, Name: "unsupported-trust", Trust: &TrustBackend{}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = server.Listen(ctx) }()
+	readyCtx, cancelReady := context.WithTimeout(ctx, time.Second)
+	defer cancelReady()
+	if err := server.WaitReady(readyCtx); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: path, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	version := make([]byte, 6)
+	binary.LittleEndian.PutUint32(version, ProtoVersion)
+	hello, err := (Header{Type: MsgHello, Flags: HelloStartup}).Message(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	pid := uint32(os.Getpid())
+	startTicks, err := processStartTicks(int(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for !server.StartupPending(pid, startTicks) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !server.StartupPending(pid, startTicks) {
+		t.Fatal("startup connection was not registered")
+	}
+	server.mu.Lock()
+	server.authorized[pid] = map[uint32]uint64{77: startTicks, 78: startTicks}
+	server.mu.Unlock()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, MsgMaxSize)
+	oob := make([]byte, unix.CmsgSpace(4))
+	n, oobn, _, _, err := conn.ReadMsgUnix(buf, oob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := ParseMessage(buf[:n])
+	if err != nil || h.Type != MsgRing {
+		t.Fatalf("expected ring, got header=%+v error=%v", h, err)
+	}
+	msgs, err := unix.ParseSocketControlMessage(oob[:oobn])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range msgs {
+		fds, err := unix.ParseUnixRights(&msg)
+		if err == nil {
+			for _, fd := range fds {
+				_ = unix.Close(fd)
+			}
+		}
+	}
+	var commits, removes []uint32
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, payload, err := ParseMessage(buf[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch h.Type {
+		case MsgPolicyCommit:
+			commits = append(commits, binary.LittleEndian.Uint32(payload))
+		case MsgPolicyRemove:
+			removes = append(removes, binary.LittleEndian.Uint32(payload))
+		case MsgStartReady:
+			ack, err := (Header{Type: MsgAck, Seq: h.Seq}).Message(make([]byte, 12))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Write(ack); err != nil {
+				t.Fatal(err)
+			}
+			if len(commits) != 2 || len(removes) != 1 || removes[0] != 78 {
+				t.Fatalf("unexpected startup policy handoff: commits=%v removes=%v", commits, removes)
+			}
+			if !server.HasSession(pid, startTicks) {
+				t.Fatal("unsupported trust closed the other Java policy session")
+			}
+			return
+		default:
+			t.Fatalf("unexpected startup command %d", h.Type)
+		}
+		ack, err := (Header{Type: MsgAck, Seq: h.Seq}).Message(make([]byte, 12))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(ack); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

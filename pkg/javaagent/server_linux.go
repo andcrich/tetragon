@@ -493,21 +493,38 @@ func (s *Server) handle(conn *net.UnixConn) {
 			delete(s.startup, key)
 			s.mu.Unlock()
 		}()
-		if s.skipUnmatchedStartup(conn, pid) {
-			return
-		}
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		s.mu.Lock()
 		valid := false
-		for _, start := range s.authorized[key.pid] {
-			if start == startTicks {
-				valid = true
-				break
+		if startup {
+			matches, known := s.matchingStartupPolicies(pid)
+			if known && len(matches) == 0 {
+				msg, _ := (Header{Type: MsgStartSkip}).Message(nil)
+				_, _ = conn.Write(msg)
+				return
 			}
+			if known {
+				s.mu.Lock()
+				valid = true
+				for _, id := range matches {
+					if s.authorized[key.pid][id] != startTicks {
+						valid = false
+						break
+					}
+				}
+				s.mu.Unlock()
+			}
+		} else {
+			s.mu.Lock()
+			for _, start := range s.authorized[key.pid] {
+				if start == startTicks {
+					valid = true
+					break
+				}
+			}
+			s.mu.Unlock()
 		}
-		s.mu.Unlock()
 		if valid {
 			break
 		}
@@ -581,9 +598,24 @@ func (s *Server) handle(conn *net.UnixConn) {
 		}
 		for _, p := range policies {
 			if err := c.prepareTrustLocked(p); err != nil {
-				logger.GetLogger().Error("Java trust startup enrollment failed", "pid", c.pid, "error", err)
-				return err
+				logger.GetLogger().Error("Java trust startup enrollment failed",
+					"pid", c.pid, "policy", p.Name, "error", err)
+				// An unsupported JDK must not discard other Java policies on
+				// this JVM. Remove this policy before START_READY; the sensor
+				// will report its missing trust coverage on the next scan.
+				if removeErr := c.removeLocked(p.ID); removeErr != nil {
+					return errors.Join(err, removeErr)
+				}
 			}
+		}
+		if startup && os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" {
+			ids := make([]uint32, 0, len(c.applied))
+			for id := range c.applied {
+				ids = append(ids, id)
+			}
+			logger.GetLogger().Info("Java startup policy handoff",
+				"pid", c.pid, "matchingPolicies", len(policies),
+				"appliedPolicies", ids)
 		}
 		if startup {
 			return c.commandLocked(MsgStartReady, nil)
@@ -602,17 +634,19 @@ func (s *Server) handle(conn *net.UnixConn) {
 	}
 }
 
-// skipUnmatchedStartup serializes the no-policy decision with SetPolicy.
-// Unknown /proc state cannot skip. The sensor uses these same executable and
-// NUL-delimited argument predicates when it authorizes a matching JVM.
-func (s *Server) skipUnmatchedStartup(conn *net.UnixConn, pid int) bool {
+// matchingStartupPolicies snapshots all policy selectors before Agent_OnLoad
+// can continue. Every matching sensor must authorize the process, otherwise
+// an inventory policy may arrive after the JVM has already loaded classes.
+// Unknown /proc state cannot be treated as no matching policy.
+func (s *Server) matchingStartupPolicies(pid int) ([]uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, policy := range s.policies {
+	matches := make([]uint32, 0, len(s.policies))
+	for id, policy := range s.policies {
 		if len(policy.Executables) != 0 {
 			exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
 			if err != nil {
-				return false
+				return nil, false
 			}
 			matched := false
 			for _, target := range policy.Executables {
@@ -628,7 +662,7 @@ func (s *Server) skipUnmatchedStartup(conn *net.UnixConn, pid int) bool {
 		if len(policy.ArgsContains) != 0 {
 			cmd, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
 			if err != nil || len(cmd) == 0 {
-				return false
+				return nil, false
 			}
 			matched := true
 			for _, token := range policy.ArgsContains {
@@ -648,11 +682,9 @@ func (s *Server) skipUnmatchedStartup(conn *net.UnixConn, pid int) bool {
 				continue
 			}
 		}
-		return false
+		matches = append(matches, id)
 	}
-	msg, _ := (Header{Type: MsgStartSkip}).Message(nil)
-	_, _ = conn.Write(msg)
-	return true
+	return matches, true
 }
 
 func processStartTicks(pid int) (uint64, error) {
@@ -835,15 +867,22 @@ func (c *session) applyLocked(p Policy) (err error) {
 
 func (c *session) remove(id uint32) error {
 	c.mu.Lock()
-	var p [4]byte
-	binary.LittleEndian.PutUint32(p[:], id)
-	if err := c.commandLocked(MsgPolicyRemove, p[:]); err != nil {
+	if err := c.removeLocked(id); err != nil {
 		c.mu.Unlock()
 		return err
 	}
-	delete(c.applied, id)
 	c.mu.Unlock()
 	c.removeTrust(id)
+	return nil
+}
+
+func (c *session) removeLocked(id uint32) error {
+	var p [4]byte
+	binary.LittleEndian.PutUint32(p[:], id)
+	if err := c.commandLocked(MsgPolicyRemove, p[:]); err != nil {
+		return err
+	}
+	delete(c.applied, id)
 	return nil
 }
 

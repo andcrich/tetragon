@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 
 	telf "github.com/cilium/tetragon/pkg/elf"
 )
@@ -31,10 +32,9 @@ type nativeJDKBinaryProfile struct {
 	factory, parser, dictionary, dictionaryAdd        string
 }
 
-// Exact 72-byte ABI of jnative_layouts. Values below were derived from the
-// Temurin 21.0.13+9 x64 Linux debug image (SHA256
-// 4f3d2b1a9b0b94529a7f7f44e80a332a3b6ba2c94e0647f42707b9f1d84bd717)
-// and may be staged only with the matching libjvm BuildID.
+// Exact 72-byte ABI of jnative_layouts. Each profile's values must be
+// checked against matching JDK debug symbols and staged only with its exact
+// libjvm BuildID.
 type nativeJDKLayout struct {
 	Version, ParserStream, ParserLoader, ParserHidden uint32
 	StreamStart, StreamEnd, KlassCLD, KlassConstants  uint32
@@ -49,6 +49,41 @@ var nativeJDKBinaryProfiles = []nativeJDKBinaryProfile{{
 	javaBuildID:  "c75d915e9a4b01ac8a4759d7c92ab57cb069818c",
 	zipBuildID:   "46f49e7ca28c3b85483b200835f458b177d54526",
 	imageBuildID: "ec0414a740b65c965b4c8287ced1317041d09358",
+	layout: nativeJDKLayout{
+		Version: 1, ParserStream: 0, ParserLoader: 16,
+		ParserHidden: 24, StreamStart: 8, StreamEnd: 16,
+		KlassCLD: 152, KlassConstants: 224, CPHolder: 24,
+		CLDLoader: 8, OopHandleObject: 0,
+		ImageFD: 12, ImageIndexSize: 64, ImageFileSize: 24,
+		LocationAttributes: 0, AttrOffset: 5,
+		AttrCompressed: 6, AttrUncompressed: 7,
+	},
+	jvmDefine:          "JVM_DefineClassWithSource",
+	jvmArrayCopy:       "JVM_ArrayCopy",
+	jniSetBytes:        "jni_SetByteArrayRegion",
+	jniGetBytes:        "jni_GetByteArrayRegion",
+	jniGetCritical:     "jni_GetPrimitiveArrayCritical",
+	jniReleaseCritical: "jni_ReleasePrimitiveArrayCritical",
+	javaRead:           "Java_java_io_RandomAccessFile_readBytes0",
+	fisRead:            "Java_java_io_FileInputStream_readBytes",
+	classDefine:        "Java_java_lang_ClassLoader_defineClass1",
+	zipInflate:         "Java_java_util_zip_Inflater_inflateBytesBytes",
+	imageResource:      "JIMAGE_GetResource",
+	imageRead:          "_ZNK15ImageFileReader12get_resourceER13ImageLocationPh",
+	imageLoad:          "_ZN11ClassLoader10load_classEP6SymbolbP10JavaThread",
+	imageOpen:          "_ZN19ClassPathImageEntry22open_stream_for_loaderEP10JavaThreadPKcP15ClassLoaderData",
+	factory:            "_ZN12KlassFactory18create_from_streamEP15ClassFileStreamP6SymbolP15ClassLoaderDataRK13ClassLoadInfoP10JavaThread",
+	parser:             "_ZN15ClassFileParser21create_instance_klassEbRK17ClassInstanceInfoP10JavaThread",
+	dictionary:         "_ZN16SystemDictionary17update_dictionaryEP10JavaThreadP13InstanceKlassP15ClassLoaderData",
+	dictionaryAdd:      "_ZN10Dictionary9add_klassEP10JavaThreadP6SymbolP13InstanceKlass",
+}, {
+	// Ubuntu OpenJDK 21.0.13.1+2-1~24.04.1 arm64. Layout fields were
+	// checked against the matching openjdk-21-dbg DWARF ELF. Keep this
+	// identity exact: another package revision needs its own review.
+	jvmBuildID:   "1d43f280b214c5577d846f51af5d20f9c7b097de",
+	javaBuildID:  "d656e6f006e2d13dcf917a14bce4381da55f767d",
+	zipBuildID:   "429d11ce0e59ff58711aa66d36e4a28e4d73bdbc",
+	imageBuildID: "35c69f49950144882355a9fadfe1b69a93052355",
 	layout: nativeJDKLayout{
 		Version: 1, ParserStream: 0, ParserLoader: 16,
 		ParserHidden: 24, StreamStart: 8, StreamEnd: 16,
@@ -98,9 +133,18 @@ func requireNativeSymbols(file *os.File, names ...string) error {
 	if err != nil {
 		return err
 	}
+	var machine elf.Machine
+	switch runtime.GOARCH {
+	case "amd64":
+		machine = elf.EM_X86_64
+	case "arm64":
+		machine = elf.EM_AARCH64
+	default:
+		return fmt.Errorf("Java native source profile has no supported ELF machine for %s", runtime.GOARCH)
+	}
 	if parsed.Class != elf.ELFCLASS64 || parsed.Data != elf.ELFDATA2LSB ||
-		parsed.Machine != elf.EM_X86_64 {
-		return errors.New("Java native source profile requires an x86-64 ELF")
+		parsed.Machine != machine {
+		return fmt.Errorf("Java native source profile requires a %s ELF", runtime.GOARCH)
 	}
 	symbols, err := parsed.Symbols()
 	if err != nil && !errors.Is(err, elf.ErrNoSymbols) {

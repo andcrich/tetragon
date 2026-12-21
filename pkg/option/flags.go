@@ -50,14 +50,15 @@ const (
 
 	KeyEnablePodAnnotations = "enable-pod-annotations"
 
-	KeyMetricsServer           = "metrics-server"
-	KeyEnableEventMetrics      = "enable-event-metrics"
-	KeyMetricsLabelFilter      = "metrics-label-filter"
-	KeyServerAddress           = "server-address"
-	KeyGopsAddr                = "gops-address"
-	KeyJavaAgentPath           = "java-agent-path"
-	KeyJavaAgentSocketPath     = "java-agent-socket-path"
-	KeyJavaAgentStartupEnabled = "java-agent-startup-enabled"
+	KeyMetricsServer              = "metrics-server"
+	KeyEnableEventMetrics         = "enable-event-metrics"
+	KeyMetricsLabelFilter         = "metrics-label-filter"
+	KeyServerAddress              = "server-address"
+	KeyGopsAddr                   = "gops-address"
+	KeyJavaAgentPath              = "java-agent-path"
+	KeyJavaAgentSocketPath        = "java-agent-socket-path"
+	KeyJavaAgentStartupEnabled    = "java-agent-startup-enabled"
+	KeyJavaClassTrustExperimental = "java-class-trust-experimental"
 
 	KeyEnableProcessEnvironmentVariables = "enable-process-environment-variables"
 
@@ -262,6 +263,7 @@ func ReadAndSetFlags() error {
 	Config.JavaAgentPath = viper.GetString(KeyJavaAgentPath)
 	Config.JavaAgentSocketPath = viper.GetString(KeyJavaAgentSocketPath)
 	Config.JavaAgentStartupEnabled = viper.GetBool(KeyJavaAgentStartupEnabled)
+	Config.JavaClassTrustExperimental = viper.GetBool(KeyJavaClassTrustExperimental)
 
 	logLevel := viper.GetString(KeyLogLevel)
 	logFormat := viper.GetString(KeyLogFormat)
@@ -566,6 +568,7 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.String(KeyJavaAgentPath, "", "Path to the JVMTI Java monitoring agent shared library")
 	flags.String(KeyJavaAgentSocketPath, "/var/run/tetragon/java-agent/java.sock", "Unix socket used by the JVMTI Java monitoring agent")
 	flags.Bool(KeyJavaAgentStartupEnabled, false, "Publish and serve the JVMTI startup agent before Java policies load")
+	flags.Bool(KeyJavaClassTrustExperimental, false, "Enable experimental Java class-origin trust policies for exact verified JDK builds")
 	flags.Bool(KeyEnableProcessCred, false, "Enable process_cred events")
 	flags.Bool(KeyEnableProcessNs, false, "Enable namespace information in process_exec and process_kprobe events")
 	flags.Uint(KeyEventQueueSize, 10000, "Set the size of the internal event queue.")

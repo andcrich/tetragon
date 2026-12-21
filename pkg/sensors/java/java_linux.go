@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -301,6 +300,9 @@ func (policyHandler) PolicyHandler(
 	if spec == nil {
 		return nil, nil
 	}
+	if spec.Trust != nil && !option.Config.JavaClassTrustExperimental {
+		return nil, errors.New("Java class-origin trust is experimental; enable --java-class-trust-experimental to load this policy")
+	}
 	if err := validatePatches(spec.Patches); err != nil {
 		return nil, err
 	}
@@ -317,12 +319,6 @@ func (policyHandler) PolicyHandler(
 		}
 		if len(trustHooks) == 0 {
 			return nil, errors.New("Java trust requires at least one restricted operation")
-		}
-		// Native source proof currently has exact x86-64 JDK profiles only.
-		// Reject the policy before it can abort startup enrollment for JVMs
-		// that also match an otherwise usable method or inventory policy.
-		if runtime.GOARCH != "amd64" {
-			return nil, fmt.Errorf("Java class-origin trust has no verified native JDK source profiles for %s", runtime.GOARCH)
 		}
 		missingEvidence, err = missingEvidenceMode(spec.Trust.MissingEvidence)
 		if err != nil {
@@ -883,7 +879,7 @@ func (s *javaSensor) noteTrustCoverageGap(target processIdentity, confirmed bool
 		gap.since = time.Now()
 	}
 	if !gap.reported && (confirmed || time.Since(gap.since) >= retryInterval) {
-		logger.GetLogger().Warn("Java trust coverage lost; restart JVM with startup injection",
+		logger.GetLogger().Warn("Java trust coverage unavailable; verify startup injection and native JDK profile",
 			"policy", s.Policy, "pid", target.pid)
 		gap.reported = true
 	}

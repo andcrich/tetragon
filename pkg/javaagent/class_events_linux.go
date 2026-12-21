@@ -5,6 +5,12 @@
 
 package javaagent
 
+import (
+	"os"
+
+	"github.com/cilium/tetragon/pkg/logger"
+)
+
 // ClassUpdateKind identifies the observation that changed a definition.
 // Definition is emitted before either publication or source information is
 // required, so an unresolved definition is still visible to inventory users.
@@ -87,6 +93,13 @@ func (c *session) emitClassUpdate(kind ClassUpdateKind, definition classDefiniti
 		}
 	}
 	s.mu.Unlock()
+	if os.Getenv("TETRAGON_JAVA_PROVENANCE_DEBUG") == "1" &&
+		kind == ClassUpdateDefinition && definition.evidence.Identity.Generation <= 3 {
+		logger.GetLogger().Info("Java class inventory routing",
+			"pid", c.pid, "generation", definition.evidence.Identity.Generation,
+			"appliedPolicies", ids, "inventoryPolicies", names,
+			"sinkConfigured", sink != nil)
+	}
 	if len(names) == 0 {
 		return
 	}

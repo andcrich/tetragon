@@ -31,6 +31,9 @@
     - "--java-agent-startup-enabled=true"
     - {{ printf "--java-agent-socket-path=%s/java.sock" (trimSuffix "/" .Values.rthooks.javaAgent.hostDir) | quote }}
 {{- end }}
+{{- if .Values.tetragon.javaClassTrustExperimental }}
+    - "--java-class-trust-experimental=true"
+{{- end }}
   volumeMounts:
     {{- with .Values.tetragon.extraVolumeMounts }}
       {{- toYaml . | nindent 4 }}

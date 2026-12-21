@@ -6,6 +6,14 @@
 This document describes the Java attachment code on the development branch.
 It is a review aid, not a claim that every JVM or container image is covered.
 
+Class-origin trust is experimental and disabled by default. A Java policy
+containing `trust` is rejected unless the Agent starts with
+`--java-class-trust-experimental=true`. The Helm equivalent is
+`tetragon.javaClassTrustExperimental: true`. This gate does not affect Java
+startup injection, live Attach, class inventory, method events, or class
+patches. Exact JDK binary profiles and lower-trust enforcement still need a
+release acceptance matrix before class-origin trust can become supported.
+
 ## Startup attachment
 
 The Helm `rthooks.javaAgent.namespaces` setting opts selected namespaces into
@@ -15,13 +23,20 @@ to `JAVA_TOOL_OPTIONS`. A shell wrapper that inherits the environment passes
 the option to Java without needing its executable to be visible to NRI.
 
 `Agent_OnLoad` connects to the Agent before application classes run. The
-Agent checks the peer PID and process start time, chooses authorized policies,
-sends a shared ring descriptor, installs hooks and patches, and then sends
-`START_READY`. An unmatched JVM receives `START_SKIP`. If the native agent
+Agent checks the peer PID and process start time and waits for every currently
+matching Java policy to authorize that JVM. It sends a shared ring descriptor,
+installs hooks and patches, and then sends `START_READY`. This avoids starting
+class inventory after the first class loads when several policies match. An
+unmatched JVM receives `START_SKIP`. If the native agent
 can load but its controller is absent or the handshake fails or times out,
 it disables its callbacks and returns control so the JVM can start. The
 controller must still report the resulting loss of coverage; a running JVM
 is not evidence that the agent attached successfully.
+
+If exact native source collection fails for a trust policy, the Agent removes
+that policy from the startup handoff and still sends `START_READY` for other
+Java policies. Class inventory and method hooks can continue while class-origin
+trust remains unavailable. The Agent reports the missing trust coverage.
 
 NRI skips injection when the source library, a bundle implementation, or
 socket is missing or the source directory is mounted `noexec`. It logs this
@@ -83,11 +98,26 @@ method policy matched both libc implementations. The full agent Docker build
 needed `jvmti/` included in `.dockerignore`, and Helm needed the Java-aware
 TracingPolicy CRDs synced from the generated API definitions.
 
-Class-origin trust did not enroll on arm64: its native source collector has
-only an exact x86-64 JDK build profile, so both arm64 JDK build IDs failed
-verification. A trust policy now rejects at load time on arm64, leaving a
-separate method and inventory policy usable. The BPF trust programs loaded,
-but this test does not establish end-to-end arm64 trust enforcement.
+Class-origin trust has one additional exact native profile: Ubuntu OpenJDK
+21.0.13.1+2-1~24.04.1 arm64. Its four library BuildIDs and native layout
+offsets were checked against the matching `openjdk-21-dbg` package. In native
+arm64 K3s, the profile armed during NRI startup injection and classified an
+application class loaded from a read-only image JAR as higher trust. The
+class had a witnessed submission, source claim, and publication. The official
+OpenJDK 21.0.2 aarch64 archive from `jdk.java.net` lacks a `libjvm.so`
+BuildID, so this exact-profile collector rejected it before arming trust.
+That JVM remained alive and retained method and inventory coverage. This is
+not general arm64 or general OpenJDK class-origin support. No lower-trust
+enforcement outcome was demonstrated in this arm64 test.
+
+The Helm chart now includes `PROCESS_JAVA` and `PROCESS_JAVA_CLASS` in its
+default JSON export allowlist. Its default empty-namespace deny rule applies
+to non-Java events. Early Java class updates can precede process-cache Pod
+metadata; denying every empty namespace previously discarded most of those
+updates from the JSON file even though the Agent received them. In the K3s
+test, the corrected rule exported 1,342 class updates for the profiled JDK
+and 1,345 for the unsupported JDK, including each application's definition,
+publication, and source claim.
 
 The bootstrap selects the C library in the running JVM process, so NRI does
 not need to infer it from the image name or entrypoint. The Agent publishes
@@ -96,8 +126,8 @@ stages all three files in an executable target `/tmp` directory. Real live
 Attach passed on amd64 musl and glibc 2.12 JVMs, including an Alpine JVM in
 a short-lived Kubernetes Pod. The native trust collector verifies the inode
 of the implementation actually mapped by the JVM. Its BPF provenance path
-remains unverified with the bundle in Kubernetes because the arm64 JDKs lack
-native source profiles.
+was exercised with the exact Ubuntu OpenJDK 21 arm64 profile described above;
+other arm64 JDK binaries remain unsupported for class-origin trust.
 
 On native arm64, live Attach passed into running glibc 2.17 and Alpine musl
 containers, both as root and as UID 1000. A new controller reconnected to
@@ -131,9 +161,9 @@ loaded before a controller restart cannot be reconstructed from a new ring.
 The Agent rejects late trust authorization, including after a reconnect, and
 logs a coverage-loss warning for a matching JVM that has no startup session.
 It allows a short grace period for a newly starting JVM to send its startup
-handshake. Restoring class-origin trust requires restarting that JVM with
-startup injection. The warning is an Agent log; there is no structured
-coverage-loss event or Kubernetes status condition yet.
+handshake. Restoring class-origin trust requires a supported exact JDK profile
+and restarting that JVM with startup injection. The warning is an Agent log;
+there is no structured coverage-loss event or Kubernetes status condition yet.
 
 ## Java class patches
 
@@ -173,15 +203,19 @@ need an explicit release contract.
   can still fail before `Agent_OnLoad` runs.
 - Startup and live Attach are distinct coverage states. A live-attached JVM
   has already loaded classes before observation began.
+- Class-origin trust requires a native source profile for the exact JDK
+  binaries. The arm64 lab profile covers one Ubuntu OpenJDK 21 package
+  revision; the official OpenJDK 21.0.2 archive did not match it. Method and
+  inventory coverage can still work without that profile.
 - The current lab matrix covers Temurin JDK 17 through 27 on one Linux worker,
   plus selected Kubernetes cases. A disposable two-Pod test confirmed that
   a custom host directory is writable from an Agent-style Pod and visible
   read-only from an NRI-style Pod on the same node. The matrix does not cover
   every vendor, libc, architecture, JVM option, or mount layout.
 - The three-file bundle passed Kubernetes NRI startup, class inventory, and
-  method markers on both libc families on native arm64 K3s. Class-origin trust
-  remains a release gate: provide verified native source profiles per
-  supported JDK build and validate the BPF provenance path end to end.
+  method markers on both libc families on native arm64 K3s. Broader
+  class-origin trust remains a release gate: provide verified native source
+  profiles per supported JDK build and test lower-trust enforcement outcomes.
 
 ## Code and test entry points
 
