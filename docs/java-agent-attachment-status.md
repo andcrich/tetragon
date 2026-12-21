@@ -58,6 +58,21 @@ Dockerfile bundles passed real patch and reconnect tests on amd64 glibc 2.12
 and musl, and under arm64 emulation on Temurin 17 glibc and Alpine OpenJDK 17
 musl. A missing implementation logged an error and let both amd64 JVMs start.
 
+On 2026-12-21, a native GCP `t2a-standard-4` arm64 VM (Ubuntu 24.04,
+glibc 2.39, kernel `7.0.0-1021-gcp`) built the three-file bundle from the
+Dockerfile's arm64 stages. The bootstrap had no `DT_NEEDED` entry, the glibc
+implementation required at most `GLIBC_2.17`, and the musl implementation
+required `libc.musl-aarch64.so.1`. SHA-256-verified official OpenJDK aarch64
+releases 17 through 27 all passed the real new-class patch, loaded-class
+retransformation, feature mismatch, and reconnect tests on the VM and inside
+an arm64 glibc 2.17 manylinux2014 container. Alpine 3.24 arm64 OpenJDK 17,
+21, and 25 passed the same tests with musl; OpenJDK 17 also passed with
+`gcompat` installed. Startup authorization, unmatched-policy skip, and
+missing-controller fail-open tests passed on native OpenJDK 17, 21, and 27.
+The JDK 21 class inventory test passed through the native producer, shared
+ring, and Go consumer. The full `pkg/javaagent` and `pkg/sensors/java` test
+binaries passed on arm64, with opt-in integration tests run separately.
+
 The bootstrap selects the C library in the running JVM process, so NRI does
 not need to infer it from the image name or entrypoint. The Agent publishes
 both implementations with stable inodes for BPF marker probes. Live Attach
@@ -66,6 +81,15 @@ Attach passed on amd64 musl and glibc 2.12 JVMs, including an Alpine JVM in
 a short-lived Kubernetes Pod. The native trust collector now verifies the
 inode of the implementation actually mapped by the JVM;
 its BPF provenance path has not yet been rerun with the bundle in Kubernetes.
+
+On native arm64, live Attach passed into running glibc 2.17 and Alpine musl
+containers, both as root and as UID 1000. A new controller reconnected to
+both root JVMs; `/proc/<pid>/maps` showed the appropriate glibc or musl
+implementation. All targets remained alive. With
+`-XX:+DisableAttachMechanism`, Attach failed after the 10-second socket wait;
+with a `noexec` target `/tmp`, HotSpot rejected the staged bootstrap. The
+test confirmed that neither failure killed the running JVM. The
+built-bootstrap check rejected a bundle with missing libc implementations.
 
 ## Live Attach and reconnect
 
@@ -123,9 +147,10 @@ need an explicit release contract.
 ## Coverage limits to settle before release
 
 - The bundle passed patch and reconnect tests on amd64 glibc 2.12 with
-  official OpenJDK 17 through 27, amd64 musl with Temurin 17, and emulated
-  arm64 for both libc families at JDK 17. Native arm64 hardware, other musl
-  JVM versions, and the complete vendor matrix remain untested.
+  official OpenJDK 17 through 27, amd64 musl with Temurin 17, and native
+  arm64 glibc 2.17 with official OpenJDK 17 through 27. Native arm64 musl
+  passed with Alpine OpenJDK 17, 21, and 25. Other vendors, musl releases,
+  and deployment configurations remain untested.
 - Mount policy can make the target bind mount `noexec` even when the host
   source passes NRI's check. A missing bootstrap or wrong CPU architecture
   can still fail before `Agent_OnLoad` runs.

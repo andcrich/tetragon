@@ -36,8 +36,19 @@ A real glibc 2.12 container passed patch and reconnect tests with official
 OpenJDK 17 through 27 using the agent built from the same source. The exact
 Dockerfile bundle passed on amd64 glibc 2.12 with OpenJDK 17 through 27, amd64
 Alpine musl with Temurin 17, and under arm64 emulation with Temurin 17 glibc
-and Alpine OpenJDK 17 musl. The arm64 tests exercise real JVMs but do not
-measure performance or kernel behavior on native arm64 hardware.
+and Alpine OpenJDK 17 musl. Those emulated tests exercise real JVMs but do
+not measure performance or kernel behavior on native arm64 hardware.
+
+A native GCP `t2a-standard-4` arm64 VM (Ubuntu 24.04, kernel
+`7.0.0-1021-gcp`) built the Dockerfile bundle and ran SHA-256-verified
+official OpenJDK aarch64 17 through 27. The real patch and reconnect tests
+passed on the host's glibc 2.39 and in an arm64 glibc 2.17 container for
+every release. Alpine 3.24 OpenJDK 17, 21, and 25 passed the same tests with
+musl. The packaged bootstrap also passed on Alpine OpenJDK 17 with `gcompat`.
+The JDK 21 class inventory test passed through the native producer, shared
+ring, and Go consumer. These are functional and ABI checks on native arm64;
+they do not establish performance or compatibility with every kernel, JVM
+build, or container configuration.
 
 ## Automatic selection at JVM startup
 
@@ -69,8 +80,11 @@ missing. The Agent publishes all three with stable inodes, attaches class
 marker probes to both implementations, and stages the bundle together for
 live Attach. Real amd64 live Attach passed on both glibc 2.12 and musl JVMs,
 including a musl JVM in a short-lived Kubernetes Pod.
-An earlier disposable selector probe also selected musl with Alpine
-`gcompat` installed; the packaged bootstrap has not been rerun with gcompat.
+Native arm64 live Attach passed in both glibc 2.17 and musl containers,
+including UID 1000 targets. Reconnect passed for both root targets; the
+mapped implementation matched the libc and the JVM stayed alive. With
+`-XX:+DisableAttachMechanism` or a `noexec` target `/tmp`, Attach failed
+without terminating the JVM.
 
 The bootstrap itself must load successfully for this fallback to work. A
 missing file, wrong CPU architecture, or `noexec` target mount can still make
@@ -88,16 +102,15 @@ and reconnect pass on amd64 Temurin Alpine and arm64 Alpine OpenJDK 17.
 ## Remaining release validation
 
 - Define the 1.20.2 JVM support matrix by vendor, version, architecture, and
-  libc. Run the exact bundle across supported JDK releases and on native
-  arm64 hardware.
+  libc. Extend the native arm64 tests to the supported vendor builds and
+  container configurations.
 - Run the full Kubernetes NRI mount and `JAVA_TOOL_OPTIONS` path with the
   bundle, including wrapper entrypoints, Agent restart, and target `noexec`
   mounts. Exercise method hooks, inventory, and trust probes on both libc
   families. The native trust collector checks the selected implementation's
   mapped inode but its BPF provenance path has not yet been rerun with this
   bundle.
-- Test the packaged bootstrap with `gcompat`, mixed-libc processes, multiple
-  agents, and unsupported architectures. A missing bootstrap, wrong CPU
-  architecture, or target `noexec` mount can still abort HotSpot before the
-  bootstrap executes. The controller still needs structured coverage-loss
-  reporting.
+- Test mixed-libc processes, multiple agents, and unsupported architectures.
+  A missing bootstrap, wrong CPU architecture, or target `noexec` mount can
+  still abort HotSpot before the bootstrap executes. The controller still
+  needs structured coverage-loss reporting.
