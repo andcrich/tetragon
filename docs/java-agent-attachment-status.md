@@ -73,14 +73,31 @@ The JDK 21 class inventory test passed through the native producer, shared
 ring, and Go consumer. The full `pkg/javaagent` and `pkg/sensors/java` test
 binaries passed on arm64, with opt-in integration tests run separately.
 
+A native arm64 K3s deployment on the same VM exercised containerd NRI with
+two Pods: Temurin 17 on glibc and Alpine OpenJDK 17 on musl. The NRI hook
+injected `JAVA_TOOL_OPTIONS` and the read-only agent bundle before each JVM
+started. Both JVMs loaded the matching implementation, sent startup class
+inventory, and produced BPF-backed `ProcessJava` method events. The test
+observed 1,440 class events and 12 method events across the two JVMs. The
+method policy matched both libc implementations. The full agent Docker build
+needed `jvmti/` included in `.dockerignore`, and Helm needed the Java-aware
+TracingPolicy CRDs synced from the generated API definitions.
+
+Class-origin trust did not enroll on arm64: its native source collector has
+only an exact x86-64 JDK build profile, so both arm64 JDK build IDs failed
+verification. A trust policy now rejects at load time on arm64, leaving a
+separate method and inventory policy usable. The BPF trust programs loaded,
+but this test does not establish end-to-end arm64 trust enforcement.
+
 The bootstrap selects the C library in the running JVM process, so NRI does
 not need to infer it from the image name or entrypoint. The Agent publishes
 both implementations with stable inodes for BPF marker probes. Live Attach
 stages all three files in an executable target `/tmp` directory. Real live
 Attach passed on amd64 musl and glibc 2.12 JVMs, including an Alpine JVM in
-a short-lived Kubernetes Pod. The native trust collector now verifies the
-inode of the implementation actually mapped by the JVM;
-its BPF provenance path has not yet been rerun with the bundle in Kubernetes.
+a short-lived Kubernetes Pod. The native trust collector verifies the inode
+of the implementation actually mapped by the JVM. Its BPF provenance path
+remains unverified with the bundle in Kubernetes because the arm64 JDKs lack
+native source profiles.
 
 On native arm64, live Attach passed into running glibc 2.17 and Alpine musl
 containers, both as root and as UID 1000. A new controller reconnected to
@@ -161,10 +178,10 @@ need an explicit release contract.
   a custom host directory is writable from an Agent-style Pod and visible
   read-only from an NRI-style Pod on the same node. The matrix does not cover
   every vendor, libc, architecture, JVM option, or mount layout.
-- The three-file bundle passed Kubernetes live Attach on musl, but has not
-  yet run through a full Kubernetes NRI startup deployment or the kernel BPF
-  trust and method marker paths on both libc families. Those are release
-  gates for class-origin trust policy.
+- The three-file bundle passed Kubernetes NRI startup, class inventory, and
+  method markers on both libc families on native arm64 K3s. Class-origin trust
+  remains a release gate: provide verified native source profiles per
+  supported JDK build and validate the BPF provenance path end to end.
 
 ## Code and test entry points
 

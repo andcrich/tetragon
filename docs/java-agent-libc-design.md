@@ -50,6 +50,13 @@ ring, and Go consumer. These are functional and ABI checks on native arm64;
 they do not establish performance or compatibility with every kernel, JVM
 build, or container configuration.
 
+A native arm64 K3s deployment with containerd NRI passed startup injection,
+class inventory, and BPF method events for Temurin 17 glibc and Alpine
+OpenJDK 17 musl Pods. Class-origin trust could not enroll: the native source
+collector has an exact x86-64 JDK profile but no arm64 profile. Tetragon now
+rejects arm64 class-origin trust policies at load time so method and
+inventory policies can continue to operate.
+
 ## Automatic selection at JVM startup
 
 The current NRI `CreateContainer` callback receives image reference and
@@ -104,12 +111,11 @@ and reconnect pass on amd64 Temurin Alpine and arm64 Alpine OpenJDK 17.
 - Define the 1.20.2 JVM support matrix by vendor, version, architecture, and
   libc. Extend the native arm64 tests to the supported vendor builds and
   container configurations.
-- Run the full Kubernetes NRI mount and `JAVA_TOOL_OPTIONS` path with the
-  bundle, including wrapper entrypoints, Agent restart, and target `noexec`
-  mounts. Exercise method hooks, inventory, and trust probes on both libc
-  families. The native trust collector checks the selected implementation's
-  mapped inode but its BPF provenance path has not yet been rerun with this
-  bundle.
+- Extend the full Kubernetes NRI mount and `JAVA_TOOL_OPTIONS` path beyond
+  the two tested arm64 Pods to wrapper entrypoints, Agent restart, and target
+  `noexec` mounts. Method hooks and inventory passed on both libc families.
+  Class-origin trust needs verified source profiles for supported JDK builds
+  and end-to-end BPF provenance validation.
 - Test mixed-libc processes, multiple agents, and unsupported architectures.
   A missing bootstrap, wrong CPU architecture, or target `noexec` mount can
   still abort HotSpot before the bootstrap executes. The controller still
