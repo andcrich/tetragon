@@ -1684,6 +1684,278 @@ spec:
                 x-kubernetes-validations:
                 - message: The hostSelector should be either null or {}.
                   rule: '!has(self.matchLabels) && !has(self.matchExpressions)'
+              java:
+                description: Java runtime method monitoring and bounded startup lower-trust restrictions for HotSpot JVMs. Class patching and general enforcement remain separate capabilities.
+                properties:
+                  trust:
+                    description: Lower-trust operation restrictions, independent
+                      of class or method names, for the bounded JVMTI startup profile.
+                    properties:
+                      lowerTrust:
+                        properties:
+                          action:
+                            enum:
+                            - LogOnly
+                            - Deny
+                            - TerminateJVM
+                            type: string
+                          denyExec:
+                            type: boolean
+                          denyNetwork:
+                            type: boolean
+                          files:
+                            items:
+                              properties:
+                                access:
+                                  items:
+                                    enum:
+                                    - Read
+                                    - Write
+                                    type: string
+                                  maxItems: 2
+                                  minItems: 1
+                                  type: array
+                                match:
+                                  enum:
+                                  - Exact
+                                  - Tree
+                                  type: string
+                                path:
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - path
+                              - match
+                              - access
+                              type: object
+                            maxItems: 64
+                            type: array
+                        type: object
+                      missingEvidence:
+                        description: Restrict applies lowerTrust to operations with incomplete Java evidence (the default); Ignore skips this Java policy for those operations without classifying the code as trusted or bypassing other policies.
+                        enum:
+                        - Restrict
+                        - Ignore
+                        type: string
+                    type: object
+                  hooks:
+                    description: A list of hooks selecting Java methods to monitor.
+                    items:
+                      properties:
+                        class:
+                          description: |-
+                            Exact class name in Java dotted form, for example com.example.Handler
+                            (nested classes use $, for example com.example.Outer$Inner).
+                          type: string
+                        classPrefix:
+                          description: Package prefix matching all classes under it,
+                            for example com.example.
+                          type: string
+                        message:
+                          description: |-
+                            A short message of 256 characters max that will be included
+                            in the event output to inform users what is going on.
+                          maxLength: 256
+                          type: string
+                        methods:
+                          description: Methods to monitor. If omitted, all methods
+                            of the matching classes are monitored.
+                          items:
+                            properties:
+                              descriptor:
+                                description: JVM method descriptor selecting a single
+                                  overload, for example (Ljava/lang/String;)Z.
+                                type: string
+                              input:
+                                description: Input evaluates a bounded argument predicate
+                                  before this method body. It is independent of java.trust.lowerTrust
+                                  operation restrictions.
+                                properties:
+                                  action:
+                                    enum:
+                                    - LogOnly
+                                    - Deny
+                                    - TerminateJVM
+                                    type: string
+                                  anyOf:
+                                    items:
+                                      properties:
+                                        allOf:
+                                          items:
+                                            properties:
+                                              modulus:
+                                                format: int32
+                                                type: integer
+                                              number:
+                                                format: int32
+                                                type: integer
+                                              offset:
+                                                format: int32
+                                                type: integer
+                                              operator:
+                                                enum:
+                                                - LengthAtLeast
+                                                - LengthAtMost
+                                                - LengthEquals
+                                                - LengthModulo
+                                                - At
+                                                - Equals
+                                                - StartsWith
+                                                - EndsWith
+                                                - Contains
+                                                type: string
+                                              value:
+                                                type: string
+                                              valueHex:
+                                                type: string
+                                            required:
+                                            - operator
+                                            type: object
+                                          maxItems: 8
+                                          minItems: 1
+                                          type: array
+                                      required:
+                                      - allOf
+                                      type: object
+                                    maxItems: 4
+                                    minItems: 1
+                                    type: array
+                                  argument:
+                                    maximum: 15
+                                    type: integer
+                                  kind:
+                                    enum:
+                                    - String
+                                    - ByteArray
+                                    type: string
+                                  onUnknown:
+                                    enum:
+                                    - Ignore
+                                    - ApplyAction
+                                    type: string
+                                required:
+                                - argument
+                                - kind
+                                - action
+                                - onUnknown
+                                - anyOf
+                                type: object
+                              name:
+                                description: Method name. All overloads are matched
+                                  unless a descriptor is set.
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          maxItems: 64
+                          type: array
+                        tags:
+                          description: |-
+                            Tags to categorize the event, will be include in the event output.
+                            Maximum of 16 Tags are supported.
+                          items:
+                            type: string
+                          maxItems: 16
+                          type: array
+                      type: object
+                      x-kubernetes-validations:
+                      - message: hook needs exactly one of class or classPrefix
+                        rule: has(self.class) != has(self.classPrefix)
+                    maxItems: 64
+                    type: array
+                  inventory:
+                    description: |-
+                      Inventory observes class definitions in selected JVMs without adding
+                      method hooks or enforcement. Observed definitions are not necessarily
+                      still loaded, and source claims alone do not establish trust.
+                    type: boolean
+                  patches:
+                    description: Class replacement rules for JVMs connected to the
+                      agent. Already loaded classes require a JVMTI-compatible
+                      schema. Unloading stops future replacements; installed
+                      bytes remain.
+                    items:
+                      properties:
+                        class:
+                          description: Exact JVM internal class name, for example
+                            com/example/Handler.
+                          minLength: 1
+                          type: string
+                        classFile:
+                          description: Complete replacement class file, at most
+                            60 KiB (base64-encoded in YAML/JSON).
+                          format: byte
+                          type: string
+                        javaFeatureVersions:
+                          description: Java feature versions for which this rule applies.
+                          items:
+                            minimum: 1
+                            maximum: 255
+                            type: integer
+                          minItems: 1
+                          maxItems: 16
+                          type: array
+                        knownBadSHA256:
+                          description: SHA-256 digests selected by KnownBad.
+                          items:
+                            pattern: ^[0-9a-f]{64}$
+                            type: string
+                          maxItems: 32
+                          type: array
+                        knownGoodSHA256:
+                          description: Accepted SHA-256 digests; must include classFile.
+                          items:
+                            pattern: ^[0-9a-f]{64}$
+                            type: string
+                          minItems: 1
+                          maxItems: 32
+                          type: array
+                        match:
+                          description: Digest condition that triggers replacement.
+                          enum:
+                          - KnownBad
+                          - NotKnownGood
+                          type: string
+                      required:
+                      - class
+                      - classFile
+                      - javaFeatureVersions
+                      - knownGoodSHA256
+                      - match
+                      type: object
+                      x-kubernetes-validations:
+                      - message: KnownBad requires knownBadSHA256
+                        rule: self.match != 'KnownBad' || (has(self.knownBadSHA256) && size(self.knownBadSHA256) > 0)
+                      - message: NotKnownGood cannot specify knownBadSHA256
+                        rule: self.match != 'NotKnownGood' || !has(self.knownBadSHA256) || size(self.knownBadSHA256) == 0
+                    maxItems: 32
+                    type: array
+                  targets:
+                    description: |-
+                      Targets selects the JVMs the policy applies to. If omitted, the policy
+                      applies to all HotSpot JVMs (within the policy pod/container selectors).
+                    properties:
+                      executables:
+                        description: |-
+                          Exact executable paths (as seen by the process in /proc/<pid>/exe)
+                          of JVMs the policy applies to. NRI supplies the JVMTI startup agent
+                          for configured namespaces without changing the Pod specification.
+                        items:
+                          type: string
+                        type: array
+                      processArgsContains:
+                        description: Every token must occur as a substring of one
+                          of the process arguments.
+                        items:
+                          type: string
+                        type: array
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: java needs inventory, trust configuration, a hook, patch, or executable target
+                  rule: (has(self.inventory) && self.inventory) || has(self.trust) || (has(self.hooks) && size(self.hooks) > 0) || (has(self.patches)
+                    && size(self.patches) > 0) || (has(self.targets) && has(self.targets.executables)
+                    && size(self.targets.executables) > 0)
               kprobes:
                 description: A list of kprobe specs.
                 items:

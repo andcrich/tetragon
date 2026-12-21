@@ -16,6 +16,7 @@
 !cmd
 !operator
 !pkg
+!jvmti
 !tests
 !contrib/tetragon-rthooks
 !contrib/tester-progs/*.c
