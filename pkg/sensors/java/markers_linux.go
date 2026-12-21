@@ -78,6 +78,29 @@ func javaMarkerPrograms(policy tracingpolicy.TracingPolicy, source string) ([]*p
 	return progs, maps, nil
 }
 
+// Trust probes share the marker maps. Rebind every marker program, including
+// both libc implementations in a bundle, to the replacement map objects.
+func bindJavaTrustMarkerMaps(maps []*program.Map, markers, shared []*program.Program) {
+	all := append(append([]*program.Program(nil), markers...), shared...)
+	scopes := make([]*program.Program, 0, len(markers)+len(shared))
+	for _, marker := range markers {
+		if marker.Label == "uprobe/java_method_scope" {
+			scopes = append(scopes, marker)
+		}
+	}
+	scopes = append(scopes, shared...)
+	for i, m := range maps {
+		switch m.Name {
+		case "java_scopes":
+			maps[i] = program.MapBuilderPolicy("java_scopes", scopes...)
+		case "jclass_stage":
+			maps[i] = program.MapBuilderPolicy("jclass_stage", all...)
+		case "jclass_identity":
+			maps[i] = program.MapBuilderPolicy("jclass_identity", all...)
+		}
+	}
+}
+
 // javaTrustForkPrograms carries lower-trust Java execution identity across a
 // fork before the child reaches bprm_check_security. The task start time and
 // policy-scoped map prevent PID reuse and policy unload from retaining tags.

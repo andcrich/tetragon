@@ -77,10 +77,24 @@ func TestPolicyNamesFilterNilValue(t *testing.T) {
 	}
 }
 
-// eventsWithPolicyName generates kprobe, tracepoint, uprobe, lsm, and usdt events
+// eventsWithPolicyName generates events carrying a tracing policy name
 // with the specified policy name.
 func eventsWithPolicyName(policyName string) []event.Event {
 	return []event.Event{
+		{
+			Event: &tetragon.GetEventsResponse{
+				Event: &tetragon.GetEventsResponse_ProcessJava{
+					ProcessJava: &tetragon.ProcessJava{PolicyName: policyName},
+				},
+			},
+		},
+		{
+			Event: &tetragon.GetEventsResponse{
+				Event: &tetragon.GetEventsResponse_ProcessJavaClass{
+					ProcessJavaClass: &tetragon.ProcessJavaClass{PolicyName: policyName},
+				},
+			},
+		},
 		{
 			Event: &tetragon.GetEventsResponse{
 				Event: &tetragon.GetEventsResponse_ProcessUsdt{

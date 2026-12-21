@@ -8,6 +8,7 @@ package java
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -45,6 +46,22 @@ func TestPolicyHandlerRejectsTrustWithoutRestrictions(t *testing.T) {
 	}
 	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
 	require.ErrorContains(t, err, "requires at least one restricted operation")
+}
+
+func TestTrustPolicyRejectsUnprofiledArchitecture(t *testing.T) {
+	if runtime.GOARCH == "amd64" {
+		t.Skip("x86-64 has a verified native JDK source profile")
+	}
+	policy := &api.TracingPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "arm-trust-policy"},
+		Spec: api.TracingPolicySpec{Java: &api.JavaSpec{
+			Trust: &api.JavaTrust{LowerTrust: api.JavaRestrictions{
+				Action: "LogOnly", DenyExec: true,
+			}},
+		}},
+	}
+	_, err := (policyHandler{}).PolicyHandler(policy, policyfilter.NoFilterID)
+	require.ErrorContains(t, err, "no verified native JDK source profiles for "+runtime.GOARCH)
 }
 
 func TestInventoryOnlyPolicyLoadsWithoutBPFPrograms(t *testing.T) {

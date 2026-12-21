@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -317,6 +318,12 @@ func (policyHandler) PolicyHandler(
 		if len(trustHooks) == 0 {
 			return nil, errors.New("Java trust requires at least one restricted operation")
 		}
+		// Native source proof currently has exact x86-64 JDK profiles only.
+		// Reject the policy before it can abort startup enrollment for JVMs
+		// that also match an otherwise usable method or inventory policy.
+		if runtime.GOARCH != "amd64" {
+			return nil, fmt.Errorf("Java class-origin trust has no verified native JDK source profiles for %s", runtime.GOARCH)
+		}
 		missingEvidence, err = missingEvidenceMode(spec.Trust.MissingEvidence)
 		if err != nil {
 			return nil, err
@@ -451,12 +458,14 @@ func (policyHandler) PolicyHandler(
 	// activate the legacy _start detour or resolve the JDK with ldd.
 	var progs []*program.Program
 	var maps []*program.Map
+	var markerProgs []*program.Program
 	if len(spec.Hooks) != 0 || spec.Trust != nil {
 		var err error
 		progs, maps, err = javaMarkerPrograms(policy, agentPath)
 		if err != nil {
 			return nil, err
 		}
+		markerProgs = append(markerProgs, progs...)
 	}
 	var lsmDestroy func() error
 	var trustTargets, trustClasses, trustProof, trustStage, trustIDs, sourceReads *program.Map
@@ -498,17 +507,13 @@ func (policyHandler) PolicyHandler(
 			maps = append(maps, program.MapBuilderPolicy("jtrust_children",
 				append(execCores, forkProgs...)...))
 		}
-		for i, m := range maps {
-			if m.Name == "java_scopes" {
-				maps[i] = program.MapBuilderPolicy("java_scopes", append([]*program.Program{progs[2]}, shared...)...)
-			} else if m.Name == "jclass_stage" {
-				trustStage = program.MapBuilderPolicy("jclass_stage",
-					append([]*program.Program{progs[0], progs[1], progs[2]}, shared...)...)
-				maps[i] = trustStage
-			} else if m.Name == "jclass_identity" {
-				trustIDs = program.MapBuilderPolicy("jclass_identity",
-					append([]*program.Program{progs[0], progs[1], progs[2]}, shared...)...)
-				maps[i] = trustIDs
+		bindJavaTrustMarkerMaps(maps, markerProgs, shared)
+		for _, m := range maps {
+			switch m.Name {
+			case "jclass_stage":
+				trustStage = m
+			case "jclass_identity":
+				trustIDs = m
 			}
 		}
 		trustTargets = program.MapBuilderPolicy("jtrust_targets", shared...)
